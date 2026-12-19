@@ -6,6 +6,7 @@
 #include <QDir>
 #include <QFileInfo>
 #include <QStorageInfo>
+#include <QSaveFile>
 
 #include <cmath>
 #include <cstring>
@@ -60,7 +61,7 @@ void convertSamplesToPcm16(FMOD_SOUND_FORMAT format, int bits, const char *src,
             break;
         }
         default: {
-            // 兜底：仅按位宽处理（正常流程不会走到）
+            // 其它格式按位宽从原始字节还原样本
             if (bits == 8)
                 v = (static_cast<int>(in[i]) - 128) * 256;
             else if (bits == 32)
@@ -109,6 +110,26 @@ void ExtractWorker::extract_fsb()
         return;
     }
 
+    // 整个提取任务复用一个 FMOD 系统，并禁用音频输出设备，仅做解码。
+    FMOD_SYSTEM *system = nullptr;
+    FMOD_RESULT result = FMOD_System_Create(&system);
+    if (result != FMOD_OK) {
+        emit updateConsole(fmodErrorText(result));
+        emit taskFinished(QStringLiteral("Bank Extraction was unsuccessful !!!! See the log for details."));
+        emit progressUpdated(0);
+        return;
+    }
+    result = FMOD_System_SetOutput(system, FMOD_OUTPUTTYPE_NOSOUND);
+    if (result == FMOD_OK)
+        result = FMOD_System_Init(system, 1, FMOD_INIT_NORMAL, nullptr);
+    if (result != FMOD_OK) {
+        emit updateConsole(fmodErrorText(result));
+        FMOD_System_Release(system);
+        emit taskFinished(QStringLiteral("Bank Extraction was unsuccessful !!!! See the log for details."));
+        emit progressUpdated(0);
+        return;
+    }
+
     int i = 0;
     for (const QString &bankFile : bankFileList) {
         const QString bankPath = bankDirectory.filePath(bankFile);
@@ -133,7 +154,6 @@ void ExtractWorker::extract_fsb()
             }
         }
 
-        // bank 解析失败时 fsbCount 为 0，跳过后续 FSB 循环。
         if (fsbCount == 0) {
             hadError = true;
             continue;
@@ -142,46 +162,26 @@ void ExtractWorker::extract_fsb()
         const QString bankBase = bankFileInfo.completeBaseName();
 
         for (quint32 j = 0; j < fsbCount; ++j) {
-            // 每个 FSB 使用独立的 autorelease pool，使 FMOD/CoreAudio 创建的
-            // autoreleased 对象在迭代结束时及时释放。
             ScopedAutoreleasePool fsbPool;
             const QString fsbPath = QDir(m_paths.fsbDir()).filePath(QStringLiteral("%1[%2].fsb").arg(bankBase).arg(j));
+            const QString wavGroup = QStringLiteral("%1[%2]").arg(bankBase).arg(j);
+            QDir().mkpath(QDir(m_paths.wavDir()).filePath(wavGroup));
+
             if (!QFileInfo::exists(fsbPath)) {
                 emit updateConsole(QStringLiteral("Error, %1[%2].fsb file is missing !!!").arg(bankBase).arg(j));
                 hadError = true;
                 continue;
             }
 
-            FMOD_SYSTEM *system = nullptr;
+            emit updateConsole(QStringLiteral("\nExtracting fsb file - %1\n").arg(QFileInfo(fsbPath).fileName()));
+
             FMOD_SOUND *sound = nullptr;
-
-            FMOD_RESULT result = FMOD_System_Create(&system);
-            if (result != FMOD_OK) {
-                emit updateConsole(fmodErrorText(result));
-                hadError = true;
-                continue;
-            }
-
-            result = FMOD_System_Init(system, 1, FMOD_INIT_NORMAL, nullptr);
-            if (result != FMOD_OK) {
-                emit updateConsole(fmodErrorText(result));
-                FMOD_System_Release(system);
-                hadError = true;
-                continue;
-            }
-
             result = FMOD_System_CreateSound(system, fsbPath.toUtf8().constData(), FMOD_OPENONLY, &exinfo, &sound);
             if (result != FMOD_OK) {
-                emit updateConsole(fmodErrorText(result));
-                FMOD_System_Release(system);
+                emit updateConsole(QStringLiteral("%1: %2").arg(QFileInfo(fsbPath).fileName(), fmodErrorText(result)));
                 hadError = true;
                 continue;
             }
-
-            const QDir wavRoot(m_paths.wavDir());
-            wavRoot.mkpath(QStringLiteral("%1[%2]").arg(bankBase).arg(j));
-
-            emit updateConsole(QStringLiteral("\nExtracting fsb file - %1\n").arg(QFileInfo(fsbPath).fileName()));
 
             bankResult = processSubSounds(sound, bankFileInfo, m_paths.wavDir(), j);
             if (bankResult != ErrorChecks::Success)
@@ -189,13 +189,13 @@ void ExtractWorker::extract_fsb()
 
             if (sound)
                 FMOD_Sound_Release(sound);
-            if (system)
-                FMOD_System_Release(system);
         }
 
         i++;
         emit progressUpdated(0);
     }
+
+    FMOD_System_Release(system);
 
     if (!hadError)
         emit taskFinished(GlobalErrors::errorToString(ErrorChecks::ExtSuccess));
@@ -204,7 +204,6 @@ void ExtractWorker::extract_fsb()
 
     emit progressUpdated(0);
 }
-
 ErrorChecks ExtractWorker::handleExtractionError(ErrorChecks errorChecks,
                                                  const QString &bankFile,
                                                  const QString &bankPath,
@@ -378,8 +377,8 @@ ErrorChecks ExtractWorker::processSubSounds(FMOD_SOUND *sound,
                                        : quint32(48000);
 
         const QString wavName = dir.absoluteFilePath(fileName);
-        QFile file(wavName);
-        if (!file.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
+        QSaveFile file(wavName);
+        if (!file.open(QIODevice::WriteOnly)) {
             emit updateConsole(QStringLiteral("Wav File is not open for writing: %1").arg(wavName));
             FMOD_Sound_Release(sound_to_play);
             hadError = true;
@@ -421,7 +420,7 @@ ErrorChecks ExtractWorker::processSubSounds(FMOD_SOUND *sound,
         header.dataSize = static_cast<quint32>(outBytes);
 
         if (file.write(reinterpret_cast<const char *>(&header), sizeof(header)) != static_cast<qint64>(sizeof(header))) {
-            file.close();
+            file.cancelWriting();
             emit updateConsole(QStringLiteral("Error: Failed to write wav header data!!!"));
             FMOD_Sound_Release(sound_to_play);
             hadError = true;
@@ -439,21 +438,28 @@ ErrorChecks ExtractWorker::processSubSounds(FMOD_SOUND *sound,
             const quint32 wantFrames = static_cast<quint32>(
                 qMin<quint64>(kChunkFrames, static_cast<quint64>(totalFrames) - framesWritten));
             srcBuffer.resize(static_cast<int>(wantFrames * srcFrameBytes));
-            dataLen = 0;
-            result = FMOD_Sound_ReadData(sound_to_play, srcBuffer.data(),
-                                         static_cast<unsigned int>(srcBuffer.size()), &dataLen);
-            if (result != FMOD_OK) {
-                emit updateConsole(fmodErrorText(result));
-                chunkError = true;
-                break;
+            quint32 framesRead = 0;
+            while (framesRead < wantFrames) {
+                dataLen = 0;
+                char *dst = srcBuffer.data() + static_cast<qint64>(framesRead) * srcFrameBytes;
+                const quint32 remainingBytes = (wantFrames - framesRead) * srcFrameBytes;
+                result = FMOD_Sound_ReadData(sound_to_play, dst, remainingBytes, &dataLen);
+                if (result != FMOD_OK) {
+                    emit updateConsole(fmodErrorText(result));
+                    chunkError = true;
+                    break;
+                }
+                if (dataLen == 0)
+                    break;
+                const quint32 got = dataLen / srcFrameBytes;
+                if (got == 0)
+                    break;
+                framesRead += qMin<quint32>(wantFrames - framesRead, got);
             }
-            if (dataLen == 0)
-                break;
-            const quint32 gotFrames = qMin<quint32>(wantFrames, dataLen / srcFrameBytes);
-            if (gotFrames == 0)
+            if (chunkError || framesRead == 0)
                 break;
 
-            const quint32 outSampleCount = gotFrames * static_cast<quint32>(schannels);
+            const quint32 outSampleCount = framesRead * static_cast<quint32>(schannels);
             outBuffer.resize(static_cast<int>(outSampleCount * 2));
             convertSamplesToPcm16(sformat, sbits, srcBuffer.constData(), outSampleCount,
                                   outBuffer.data());
@@ -463,26 +469,20 @@ ErrorChecks ExtractWorker::processSubSounds(FMOD_SOUND *sound,
                 chunkError = true;
                 break;
             }
-            framesWritten += gotFrames;
-            if (gotFrames < wantFrames)
-                break; // 提前遇到流尾
+            framesWritten += framesRead;
         }
 
-        // 若读取的帧数少于头部声明，回写修正 RIFF/data 大小，保证 WAV 头自洽
         if (!chunkError && framesWritten != totalFrames) {
             const quint64 actualBytes = framesWritten * outBlockAlign;
             header.headerLength = static_cast<quint32>(36 + actualBytes);
             header.dataSize = static_cast<quint32>(actualBytes);
-            file.seek(0);
-            file.write(reinterpret_cast<const char *>(&header), sizeof(header));
+            if (file.seek(0))
+                file.write(reinterpret_cast<const char *>(&header), sizeof(header));
         }
 
-        file.flush();
-        file.close();
-
-        if (chunkError) {
+        if (chunkError || !file.commit()) {
+            file.cancelWriting();
             emit updateConsole(QStringLiteral("Wav writing failed: %1").arg(wavName));
-            QFile::remove(wavName); // 清理半截 WAV，避免残留损坏文件
             FMOD_Sound_Release(sound_to_play);
             hadError = true;
             continue;

@@ -5,7 +5,7 @@
 // 会报 undefined symbol: ___isPlatformVersionAtLeast。
 //
 // 这里以与 Apple ABI 一致的 C 符号名提供一个实现：读取
-// sysctl kern.osproductversion（iOS 系统版本，如 "16.5"），再与请求版本比较。
+// 读取 sysctl kern.osproductversion 返回的系统号（如 "16.5"），再与请求阈值比较。
 // 该文件仅在 Linux 交叉编译 iOS 时加入目标（macOS 上直接使用 Xcode 运行时库）。
 #include <sys/sysctl.h>
 #include <stdio.h>

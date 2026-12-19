@@ -51,7 +51,7 @@
 
 ### 0.3 本次产物
 
-- `dist/FmodBankTools-0.0.1.ipa`（14,105,802 字节；内含签名后 43,474,416 字节 / 签名前 42,896,880 字节 arm64 Mach-O，`platform ios / minos 15.0`；含 5 个尺寸应用图标、19 个扁平 QML、无 QuickEffects 依赖、安全区与系统深浅色适配、Bank 勾选删除与大文件稳定性修复）
+- `dist/FmodBankTools-0.0.1.ipa`（14,089,224 字节；内含签名后 43,497,488 字节 / 签名前 42,915,848 字节 arm64 Mach-O，`platform ios / minos 15.0`；含 5 个与关于页一致的尺寸应用图标、19 个扁平 QML、无 QuickEffects 依赖、安全区与系统深浅色适配、Bank 勾选删除、后台保活与多 FSB 大 bank 提取修复）
 - 文件权限：可执行 755，资源 644；含 `_CodeSignature/CodeResources`；
 - Info.plist：`CFBundleIdentifier=com.wouldymods.fmodbanktools`、`MinimumOSVersion=15.0`、`UIDeviceFamily=[1,2]`、`UIFileSharingEnabled=true` 等。
 

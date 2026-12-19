@@ -91,6 +91,7 @@ void BankController::refreshSafeArea()
     const QVariantMap metrics = IosFileBridge::safeAreaMetrics();
     const int top = qRound(metrics.value(QStringLiteral("top")).toDouble());
     const int bottom = qRound(metrics.value(QStringLiteral("bottom")).toDouble());
+    IosFileBridge::applyChromeColors(m_darkMode);
     if (top == m_safeTop && bottom == m_safeBottom)
         return;
     m_safeTop = top;
@@ -101,10 +102,13 @@ void BankController::refreshSafeArea()
 void BankController::refreshTheme()
 {
     const bool dark = IosFileBridge::systemDarkMode();
-    if (dark == m_darkMode)
+    if (dark != m_darkMode) {
+        m_darkMode = dark;
+        IosFileBridge::applyChromeColors(m_darkMode);
+        emit themeChanged();
         return;
-    m_darkMode = dark;
-    emit themeChanged();
+    }
+    IosFileBridge::applyChromeColors(dark);
 }
 
 int BankController::maxThreads() const
@@ -171,6 +175,7 @@ void BankController::setBusy(bool value)
     m_busy = value;
     // 任务运行期间禁止自动锁屏，结束后恢复。
     IosFileBridge::setIdleTimerDisabled(value);
+    IosFileBridge::setBackgroundExecutionEnabled(value);
     emit busyChanged();
 }
 

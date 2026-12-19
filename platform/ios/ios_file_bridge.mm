@@ -1,5 +1,6 @@
 #import <UIKit/UIKit.h>
 #import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
+#import <AVFoundation/AVFoundation.h>
 
 #include "ios_file_bridge.h"
 
@@ -66,6 +67,147 @@ static UIWindow *fbtForegroundKeyWindow(void)
     if (!window && UIApplication.sharedApplication.windows.count > 0)
         window = UIApplication.sharedApplication.windows.firstObject;
     return window;
+}
+
+static UIBackgroundTaskIdentifier gBackgroundTask = UIBackgroundTaskInvalid;
+static AVAudioPlayer *gSilentPlayer = nil;
+static UIView *gTopChromeFill = nil;
+static UIView *gBottomChromeFill = nil;
+
+static NSData *fbtSilentWavData(void)
+{
+    const uint32_t sampleRate = 44100;
+    const uint32_t frames = 44100;
+    const uint32_t dataSize = frames * 2;
+    NSMutableData *data = [NSMutableData dataWithLength:44 + dataSize];
+    if (!data)
+        return nil;
+    uint8_t *p = (uint8_t *)data.mutableBytes;
+    uint32_t v = 0;
+    uint16_t s = 0;
+    memcpy(p, "RIFF", 4);
+    v = 36 + dataSize;
+    memcpy(p + 4, &v, 4);
+    memcpy(p + 8, "WAVEfmt ", 8);
+    v = 16;
+    memcpy(p + 16, &v, 4);
+    s = 1;
+    memcpy(p + 20, &s, 2);
+    s = 1;
+    memcpy(p + 22, &s, 2);
+    v = sampleRate;
+    memcpy(p + 24, &v, 4);
+    v = sampleRate * 2;
+    memcpy(p + 28, &v, 4);
+    s = 2;
+    memcpy(p + 32, &s, 2);
+    s = 16;
+    memcpy(p + 34, &s, 2);
+    memcpy(p + 36, "data", 4);
+    v = dataSize;
+    memcpy(p + 40, &v, 4);
+    return data;
+}
+
+void IosFileBridge::setBackgroundExecutionEnabled(bool enabled)
+{
+    void (^apply)(void) = ^{
+        if (enabled) {
+            if (gBackgroundTask == UIBackgroundTaskInvalid) {
+                gBackgroundTask = [UIApplication.sharedApplication
+                    beginBackgroundTaskWithName:@"FmodBankTools"
+                              expirationHandler:^{
+                    if (gBackgroundTask != UIBackgroundTaskInvalid) {
+                        [UIApplication.sharedApplication endBackgroundTask:gBackgroundTask];
+                        gBackgroundTask = UIBackgroundTaskInvalid;
+                    }
+                }];
+            }
+            if (!gSilentPlayer) {
+                AVAudioSession *session = AVAudioSession.sharedInstance;
+                NSError *error = nil;
+                [session setCategory:AVAudioSessionCategoryPlayback
+                         withOptions:AVAudioSessionCategoryOptionMixWithOthers
+                               error:&error];
+                if (error) {
+                    error = nil;
+                    [session setCategory:AVAudioSessionCategoryPlayback error:&error];
+                }
+                [session setActive:YES error:&error];
+                NSData *wav = fbtSilentWavData();
+                if (wav) {
+                    gSilentPlayer = [[AVAudioPlayer alloc] initWithData:wav error:&error];
+                    if (gSilentPlayer) {
+                        gSilentPlayer.numberOfLoops = -1;
+                        gSilentPlayer.volume = 1.0;
+                        [gSilentPlayer prepareToPlay];
+                    }
+                }
+            }
+            if (gSilentPlayer)
+                [gSilentPlayer play];
+        } else {
+            if (gSilentPlayer) {
+                [gSilentPlayer stop];
+                gSilentPlayer = nil;
+            }
+            [AVAudioSession.sharedInstance setActive:NO
+                                         withOptions:AVAudioSessionSetActiveOptionNotifyOthersOnDeactivation
+                                               error:nil];
+            if (gBackgroundTask != UIBackgroundTaskInvalid) {
+                [UIApplication.sharedApplication endBackgroundTask:gBackgroundTask];
+                gBackgroundTask = UIBackgroundTaskInvalid;
+            }
+        }
+    };
+    if ([NSThread isMainThread])
+        apply();
+    else
+        dispatch_async(dispatch_get_main_queue(), apply);
+}
+
+void IosFileBridge::applyChromeColors(bool dark)
+{
+    void (^apply)(void) = ^{
+        UIWindow *window = fbtForegroundKeyWindow();
+        if (!window && UIApplication.sharedApplication.windows.count > 0)
+            window = UIApplication.sharedApplication.windows.firstObject;
+        if (!window)
+            return;
+
+        UIColor *bgColor = dark
+            ? [UIColor colorWithRed:11.0 / 255.0 green:15.0 / 255.0 blue:23.0 / 255.0 alpha:1.0]
+            : [UIColor colorWithRed:243.0 / 255.0 green:246.0 / 255.0 blue:251.0 / 255.0 alpha:1.0];
+        UIColor *barColor = dark
+            ? [UIColor colorWithRed:23.0 / 255.0 green:28.0 / 255.0 blue:38.0 / 255.0 alpha:1.0]
+            : [UIColor whiteColor];
+
+        window.backgroundColor = bgColor;
+        if (window.rootViewController.view)
+            window.rootViewController.view.backgroundColor = bgColor;
+
+        if (!gTopChromeFill) {
+            gTopChromeFill = [[UIView alloc] initWithFrame:CGRectZero];
+            gTopChromeFill.userInteractionEnabled = NO;
+        }
+        if (!gBottomChromeFill) {
+            gBottomChromeFill = [[UIView alloc] initWithFrame:CGRectZero];
+            gBottomChromeFill.userInteractionEnabled = NO;
+        }
+        gTopChromeFill.backgroundColor = bgColor;
+        gBottomChromeFill.backgroundColor = barColor;
+        const CGRect bounds = window.bounds;
+        const UIEdgeInsets insets = window.safeAreaInsets;
+        gTopChromeFill.frame = CGRectMake(0, 0, bounds.size.width, insets.top);
+        gBottomChromeFill.frame = CGRectMake(0, bounds.size.height - insets.bottom,
+                                             bounds.size.width, insets.bottom);
+        [window addSubview:gTopChromeFill];
+        [window addSubview:gBottomChromeFill];
+    };
+    if ([NSThread isMainThread])
+        apply();
+    else
+        dispatch_async(dispatch_get_main_queue(), apply);
 }
 
 void IosFileBridge::setIdleTimerDisabled(bool disabled)

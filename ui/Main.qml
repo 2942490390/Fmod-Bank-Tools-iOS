@@ -10,9 +10,6 @@ ApplicationWindow {
     title: qsTr("Fmod Bank Tools")
     color: Theme.bg
 
-    // 安全区尺寸（来自 UIKit safeAreaInsets）
-    readonly property real safeTop: Math.max(backend.safeTop, 12)
-    readonly property real safeBottom: backend.safeBottom
     readonly property int tabBarHeight: Theme.tabBarHeight
 
     property int currentPage: 0
@@ -44,20 +41,20 @@ ApplicationWindow {
     Rectangle {
         visible: backend.busy
         x: 0
-        y: window.safeTop
+        y: 0
         width: window.width * Math.max(0, Math.min(1, backend.progress / 100))
         height: 2
         color: Theme.accent
         z: 20
     }
 
-    // 页面区域：位于状态栏下方与底部标签栏之间
+    // 页面区域
     StackLayout {
         id: pageStack
         anchors.left: parent.left
         anchors.right: parent.right
         anchors.top: parent.top
-        anchors.topMargin: window.safeTop + 4
+        anchors.topMargin: 4
         anchors.bottom: tabBar.top
         clip: true
         currentIndex: window.currentPage
@@ -68,13 +65,13 @@ ApplicationWindow {
         AboutPage {}
     }
 
-    // 底部标签栏：贴底显示，高度包含底部安全区
+    // 底部标签栏
     Rectangle {
         id: tabBar
         anchors.left: parent.left
         anchors.right: parent.right
         anchors.bottom: parent.bottom
-        height: window.tabBarHeight + window.safeBottom
+        height: window.tabBarHeight
         color: Theme.surface
         z: 10
 

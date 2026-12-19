@@ -294,6 +294,41 @@
   4. 删除 GitHub 旧仓库并以全新仓库重新发布：本地重建干净的单提交历史（仅 `main` 分支一条提交），重新推送全部源代码、文档与测试，重新创建 Release `v0.0.1` 并上传重新打包的 IPA。
 - **回归**：新仓库 `GET /repos/2942490390/Fmod-Bank-Tools-iOS/readme` 返回 200；About 描述与 README 首段一致；提交历史仅一条；Release `v0.0.1` 附件 `FmodBankTools-0.0.1.ipa` 可下载；主机 `ctest` 28 项通过；iOS 交叉构建与 IPA 校验通过。
 
+## BUG-29 大型多 FSB Bank 提取只生成首个 WAV 目录/音频缺失（v0.0.1）
+- 状态：`[已验证]`（真实 FMOD 2.01.09 多 FSB 大 bank 测试 + 代码路径分析；真机待 TD 复验）
+- **现象**：解压大型 bank（如 `Common.streams.bank`，257 MB，含 81.3 / 165.4 / 10.4 MB 三个 FSB）时，`fsb/` 中三个 FSB 均已生成，但 `wav/` 只有 `Common.streams[0]`（约 563 项），`[1]`、`[2]` 缺失或音频不完整。
+- **复现**：对照上游桌面实现与本移植版：`fsb/` 由 `bank_extract` 一次性全部写出，WAV 在后续逐 FSB 解码阶段生成；`processSubSounds` 在每个 FSB 开始时创建目录。仅 [0] 存在说明提取在首个 FSB 解码期间被中断，或后续 FSB 的 FMOD 打开/解码失败；原版桌面不会进入后台挂起，因此不会出现该现象。
+- **根因**：
+  1. iOS 切换到「文件」App 查看产物或锁屏后，应用被系统挂起，QThread 中的 WAV 解码停止；`fsb/` 已完整而 `wav/` 只停在首个 FSB 中途（与截图一致）。
+  2. 每个 FSB 都重新 `FMOD_System_Create` / `Init(FMOD_INIT_NORMAL)` / `Release`，反复打开系统音频输出设备，在 iOS 上增加失败与资源抖动风险。
+  3. `FMOD_Sound_ReadData` 按帧分块读取时将短读（少于请求字节）直接当作文档结束 `break`，压缩流出现短读会提前截断 WAV。
+  4. WAV 直接写入最终文件名，中断后会留下不完整文件；WAV 目录在打开 FSB 成功后才创建，打开失败的 FSB 连目录都不会出现。
+- **修复**：
+  1. 整个提取任务复用单个 `FMOD_SYSTEM`，初始化前 `FMOD_System_SetOutput(..., FMOD_OUTPUTTYPE_NOSOUND)`，不占用系统音频输出；任务结束统一释放。
+  2. 任务期间启用后台保活：`UIApplication.beginBackgroundTask` + `AVAudioSession`（Playback，MixWithOthers）+ `AVAudioPlayer` 循环静音 1 秒 WAV，配合 `UIBackgroundModes=audio` 与 `idleTimerDisabled`，切换「文件」App 或锁屏后继续提取；任务结束停止音频并释放后台任务。
+  3. `processSubSounds` 按帧循环补读，直到填满请求块或真正遇到 EOF，不再因单次短读截断。
+  4. 使用 `QSaveFile` 原子写入 WAV，提交成功后才生成最终文件；失败取消写入，不残留半截 WAV。
+  5. 每个 FSB 循环开始即创建对应的 `wav/<Bank>[n]` 目录，再检查/打开 FSB。
+- **回归**：真实 FMOD 2.01.09 测试 257 MB 三 FSB bank（81/165/10 MB）正常输出 3 个 WAV 目录与文件，峰值内存约 178 MB；100 子声音 Vorbis FSB 正常输出 100 个 WAV；主机 `ctest` 28 项通过；iOS 交叉编译与 IPA 校验通过（`Info.plist` 含 `UIBackgroundModes=[audio]`）。
+
+## BUG-30 底部导航栏未贴屏幕底边、下方留白（v0.0.1）
+- 状态：`[已验证]`（真机截图测量 + Qt 预览截图）
+- **现象**：真机深色模式截图中底部导航栏图标下方仍有一段空白（表面色）和黑色区域，导航栏没有贴到屏幕最底部。
+- **复现**：真机截图 1280×2774：内容/背景从 y=176 开始到 y=2672 结束，上 176px（59pt）与下 101px（34pt）为黑色；导航栏顶部分隔线在 y=2405（808pt），栏高 90pt（56+safeBottom），图标行下方空 34pt 再叠加系统底部 34pt。
+- **根因**：Qt 6.5.3 iOS 的 QML 根内容区本身已按 UIKit 安全区约束（约 59pt 顶部 / 34pt 底部）；`Main.qml` 又额外使用 `backend.safeTop`、`backend.safeBottom` 作为布局偏移与标签栏高度，导致上下安全区被计算两次，底部产生 68pt 空白。
+- **修复**：
+  1. `Main.qml` 去掉重复的 `safeTop/safeBottom`：页面栈 `topMargin: 4`，进度条 `y: 0`，底部标签栏 `height: tabBarHeight(56)` 并锚定根内容区底部。
+  2. 新增原生 `IosFileBridge::applyChromeColors(dark)`：按深浅主题设置页面/窗口背景色，并在窗口安全区添加两个不拦截触摸的填充视图（顶部 `#0B0F17/#F3F6FB`、底部标签栏色 `#171C26/#FFFFFF`），使状态栏区域与页面背景一致、标签栏背景延伸至物理屏幕底边。
+  3. `BankController::refreshSafeArea()` 与 `refreshTheme()` 调用 `applyChromeColors`，旋转/窗口尺寸变化时同步更新填充区域。
+- **回归**：Qt 预览 393×852、375×667、852×393 四页截图中标签栏贴紧底边无留白；真机安全区计算与原生填充逻辑经交叉编译通过，真机效果待 TD 复验；`docs/screenshots/v001_*` 已刷新。
+
+## BUG-31 应用图标与关于页图标不一致（v0.0.1）
+- 状态：`[已验证]`（图标渲染检查 + IPA 资源校验）
+- **现象**：主屏幕应用图标为旧版蓝紫渐变波形，关于页显示的是蓝底白色五竖条图标，两者不一致。
+- **根因**：`ios/icons/` 仍为早期生成的蓝紫渐变图标，与 `AboutPage.qml` 内绘制图标（`Theme.accent` 底 + 高度 12/22/34/22/14 白色圆角竖条）不同源。
+- **修复**：按关于页图标的比例与颜色（`#0A84FF` 全幅背景 + 5 根白色圆角竖条，4/60 宽度、4/60 间距、2/60 圆角）重新生成 `icon-1024.png` 及 5 个尺寸 PNG，CMake POST_BUILD 继续复制进 `.app` 根目录。
+- **回归**：图标 1024 源图与 120/180/76/152/167 尺寸均替换；IPA 解包确认 5 个图标已更新、`CFBundleIcons` 正常；关于页与主屏幕图标一致。
+
 ---
 
 ## 修复汇总
@@ -328,6 +363,9 @@
 | BUG-26 | 提示文字背景框高度错位（误似阴影）、重复介绍文档、注释不规范 | `ui/RebuildPage.qml`、`ui/AboutPage.qml`、`REMADE.md`（删除 README.md）、`core/*`、`app/*`、`platform/*`、`tests/*`、`ui/*` | 放大截图背景完整包裹文字；单文档；注释复查；28 项单测通过 |
 | BUG-27 | GitHub 首页不显示说明（README 命名不被识别） | `REMADE.md` → `README.md`、`docs/01`、`docs/03`、`docs/04` | GitHub `/readme` API 返回 200，首页正常展示说明 |
 | BUG-28 | About 描述不准确、注释过程性措辞、历史提交不整洁 | `ui/AboutPage.qml`、`README.md`、注释文件、GitHub 仓库与 Release | 新仓库单提交历史；About 与 README 一致；注释复查无变更记录措辞；28 项单测通过 |
+| BUG-29 | 大型多 FSB bank 仅生成首个 WAV 目录/音频缺失 | `core/extract_worker.cpp`、`platform/ios/ios_file_bridge.*`、`app/bank_controller.cpp`、`ios/Info.plist.in`、`platform/ios/CMakeLists.txt` | 257 MB 三 FSB bank 全部输出三个 WAV 目录；100 子声音 FSB 正常；后台保活与原子写入；28 项单测通过 |
+| BUG-30 | 底部导航栏未贴底、留白 | `ui/Main.qml`、`platform/ios/ios_file_bridge.*`、`app/bank_controller.cpp` | 去除重复安全区计算；原生填充延伸标签栏背景至屏幕底边；多视口截图贴底 |
+| BUG-31 | 应用图标与关于页图标不一致 | `ios/icons/*.png` | 按关于页蓝底五白条重新生成 1024 与 5 个尺寸图标并写入 IPA |
 
 **未解决问题**：已能在 Linux 交叉编译产出 ad-hoc 签名 IPA，但本机无 iOS 设备/运行环境，超大 bank 真机 jetsam 行为、系统深浅色切换、安全区数值与 TD-01~TD-18 全流程需真机复验；Apple 正式签名需在 macOS 用 Xcode 完成（见 `docs/03` 第 3 节、`docs/05` L15/L17/L19/L21）。
 > 注：BUG-20（背景模糊液态玻璃标签栏）与 BUG-21 中的玻璃令牌在 v0.0.1 已按用户要求整体移除，由 BUG-22 的扁平界面取代；BUG-21 的系统深浅色跟随保留并继续使用扁平令牌。

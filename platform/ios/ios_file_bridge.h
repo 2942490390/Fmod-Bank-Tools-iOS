@@ -45,6 +45,12 @@ public:
     /** 提取/重建等长任务期间关闭自动锁屏（idleTimerDisabled），结束后恢复。 */
     static void setIdleTimerDisabled(bool disabled);
 
+    /** 长任务运行期间启用后台保活（后台任务 + 静音音频会话），任务结束后关闭。 */
+    static void setBackgroundExecutionEnabled(bool enabled);
+
+    /** 设置状态栏与底部安全区填充色，使导航栏背景延伸至屏幕底边。 */
+    static void applyChromeColors(bool dark);
+
 private:
     IosFileBridge() = delete;
 };

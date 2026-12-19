@@ -528,7 +528,7 @@ ErrorChecks RebuildWorker::bankRebuild(const QString &bankFile, const QString &b
         return ErrorChecks::RebSndLocationError;
     }
 
-    // 读取原始 bank 头部（到第一个 SND 数据块之前），原样写入输出
+    // 读取原始 bank 头部（至第一个 SND 数据块前），原样写入输出
     file.seek(0);
     const QByteArray bankHeader = readBytes(in, static_cast<int>(sndh_fsbOffset[0]));
     file.close();

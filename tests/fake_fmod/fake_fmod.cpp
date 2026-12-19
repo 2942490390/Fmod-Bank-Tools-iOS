@@ -392,6 +392,11 @@ FMOD_RESULT F_API FMOD_System_Release(FMOD_SYSTEM *system)
     return FMOD_OK;
 }
 
+FMOD_RESULT F_API FMOD_System_SetOutput(FMOD_SYSTEM *system, FMOD_OUTPUTTYPE)
+{
+    return system ? FMOD_OK : FMOD_ERR_INVALID_PARAM;
+}
+
 FMOD_RESULT F_API FMOD_System_Init(FMOD_SYSTEM *system, int, FMOD_INITFLAGS, void *)
 {
     return system ? FMOD_OK : FMOD_ERR_INVALID_PARAM;
