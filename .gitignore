@@ -1,0 +1,30 @@
+# CMake / 构建产物
+build-host/
+build-ios/
+build-warn/
+build/
+dist/
+DerivedData/
+*.xcarchive
+*.xcuserstate
+*.xcuserdatad/
+xcuserdata/
+
+# Qt / 编辑器
+*.pro.user
+CMakeLists.txt.user
+.qt/
+*.autosave
+
+# 系统
+.DS_Store
+Thumbs.db
+
+# 本地签名/团队配置（不要提交）
+ios/ExportOptions.local.plist
+.env.local
+
+# zsign / 本地工具缓存
+.zsign_cache/
+aapt2*
+*.zip
