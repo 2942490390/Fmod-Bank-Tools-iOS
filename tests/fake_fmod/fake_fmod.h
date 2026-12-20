@@ -26,6 +26,7 @@ namespace fakefsb {
 constexpr quint32 FakeBitsPcmFloat = 0x80000020u; // 高 bit 标记 float32，低字节为位深 32
 
 void reset();
+void setReadChunkLimit(int bytes);
 
 QByteArray makeFsb(const QString &encryptKey, quint32 sampleRate, quint16 channels, quint32 bits,
                    const QStringList &names, const QList<QByteArray> &pcmChunks);

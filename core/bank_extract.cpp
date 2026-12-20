@@ -3,6 +3,7 @@
 
 #include <QDir>
 #include <QFileInfo>
+#include <QSaveFile>
 #include <QVector>
 #include <QtGlobal>
 
@@ -181,23 +182,24 @@ ErrorChecks bank_extract::extract(const QString &bankPath,
                                                                    static_cast<qint32>(chunkCount));
 
         const QString fsbPath = outDir.filePath(QStringLiteral("%1[%2].fsb").arg(fsbNameTmp).arg(j));
-        QFile fsboutFile(fsbPath);
-        if (!fsboutFile.open(QIODevice::WriteOnly | QIODevice::Truncate))
+        QSaveFile fsboutFile(fsbPath);
+        if (!fsboutFile.open(QIODevice::WriteOnly))
             return ErrorChecks::WriteFailure;
 
         for (quint32 k = 0; k < chunkCount; ++k) {
             const QByteArray chunkData = file.read(static_cast<qint64>(chunkSizes[k]));
             if (static_cast<quint64>(chunkData.size()) != chunkSizes[k]) {
-                fsboutFile.close();
+                fsboutFile.cancelWriting();
                 return ErrorChecks::InvalidChunk;
             }
             if (fsboutFile.write(chunkData) != chunkData.size()) {
-                fsboutFile.close();
+                fsboutFile.cancelWriting();
                 return ErrorChecks::WriteFailure;
             }
         }
 
-        fsboutFile.close();
+        if (!fsboutFile.commit())
+            return ErrorChecks::WriteFailure;
         if (writtenFsbPaths)
             writtenFsbPaths->append(fsbPath);
     }

@@ -12,6 +12,7 @@
 #include "fileio.h"
 #include "fake_fmod.h"
 #include "rebuild_worker.h"
+#include "fsb5_validate.h"
 
 namespace {
 
@@ -52,7 +53,7 @@ struct WorkerRun {
 WorkerRun runExtract(const AppPaths &paths)
 {
     WorkerRun run;
-    ExtractWorker worker(paths);
+    ExtractWorker worker(paths, false);
     QObject::connect(&worker, &ExtractWorker::taskFinished, [&run](QString s) { run.finished << s; });
     QObject::connect(&worker, &ExtractWorker::updateConsole, [&run](QString s) { run.logs << s; });
     QObject::connect(&worker, &ExtractWorker::progressUpdated, [&run](int v) { run.progress << v; });
@@ -69,6 +70,60 @@ WorkerRun runRebuild(const AppPaths &paths, const RebuildOptions &options = Rebu
     QObject::connect(&worker, &RebuildWorker::progressUpdated, [&run](int v) { run.progress << v; });
     worker.rebuild_bank();
     return run;
+}
+
+
+QByteArray makeValidFsb5Bytes(bool badExtraChunk = false, bool badOffset = false,
+                              bool badDataSize = false, bool truncatedHeader = false)
+{
+    QByteArray fsb;
+    fsb.reserve(96 + 16);
+    auto putU32 = [&fsb](quint32 v) {
+        for (int i = 0; i < 4; ++i)
+            fsb.append(static_cast<char>((v >> (8 * i)) & 0xFF));
+    };
+    auto putU64 = [&fsb](quint64 v) {
+        for (int i = 0; i < 8; ++i)
+            fsb.append(static_cast<char>((v >> (8 * i)) & 0xFF));
+    };
+    const quint32 numSamples = 1;
+    const quint32 sampleHeaderSize = badExtraChunk ? 12 : 8;
+    const quint32 nameTableSize = 0;
+    const quint32 dataSize = badDataSize ? 999999 : 16;
+    fsb.append("FSB5", 4);
+    putU32(1);
+    putU32(numSamples);
+    putU32(sampleHeaderSize);
+    putU32(nameTableSize);
+    putU32(dataSize);
+    putU32(2);
+    fsb.append(QByteArray(8, 0));
+    fsb.append(QByteArray(16, 0));
+    fsb.append(QByteArray(8, 0));
+
+    quint64 v = 0;
+    if (badExtraChunk)
+        v |= 1ULL;
+    const quint64 offsetUnits = badOffset ? 1000 : 0;
+    v |= (offsetUnits & 0x7FFFFFFULL) << 7;
+    v |= 1ULL << 34;
+    putU64(v);
+    if (badExtraChunk) {
+        const quint32 word = (100u << 1); // size 100 overruns 12-byte sample header area
+        putU32(word);
+    }
+    if (!truncatedHeader) {
+        // data padded to 32-byte boundary of data start is not checked; add 16 data bytes
+        while (fsb.size() % 32 != 0)
+            fsb.append('\0');
+        fsb.append(QByteArray(16, '\0'));
+    }
+    return fsb;
+}
+
+QByteArray makeRealFsb5Bank(const QByteArray &fsb)
+{
+    return fakefsb::makeBank(fsb);
 }
 
 } // namespace
@@ -537,6 +592,107 @@ private slots:
         const WorkerRun run = runRebuild(paths);
         QCOMPARE(run.finished.size(), 1);
         QVERIFY(run.finished.first().contains(QStringLiteral("could not find txt wav lists")));
+    }
+
+    void fsb5ValidatorBoundaries()
+    {
+        QTemporaryDir tmp;
+        QVERIFY(tmp.isValid());
+        const QString validPath = tmp.filePath("valid.fsb");
+        QVERIFY(writeFile(validPath, makeValidFsb5Bytes()));
+        fsb5::HeaderInfo info;
+        QString err;
+        QVERIFY2(fsb5::validateFile(validPath, &info, &err), qPrintable(err));
+        QCOMPARE(info.numSamples, quint32(1));
+        QCOMPARE(info.sampleHeaderSize, quint32(8));
+        QVERIFY(info.dataStart >= 60);
+
+        const QString extraPath = tmp.filePath("extra.fsb");
+        QVERIFY(writeFile(extraPath, makeValidFsb5Bytes(true)));
+        QVERIFY(!fsb5::validateFile(extraPath, &info, &err));
+        QVERIFY(err.contains(QStringLiteral("extra chunk")));
+
+        const QString offsetPath = tmp.filePath("offset.fsb");
+        QVERIFY(writeFile(offsetPath, makeValidFsb5Bytes(false, true)));
+        QVERIFY(!fsb5::validateFile(offsetPath, &info, &err));
+        QVERIFY(err.contains(QStringLiteral("data offset")));
+
+        const QString dataPath = tmp.filePath("data.fsb");
+        QVERIFY(writeFile(dataPath, makeValidFsb5Bytes(false, false, true)));
+        QVERIFY(!fsb5::validateFile(dataPath, &info, &err));
+        QVERIFY(err.contains(QStringLiteral("dataSize")));
+
+        const QString shortPath = tmp.filePath("short.fsb");
+        QVERIFY(writeFile(shortPath, QByteArray("FSB5")));
+        QVERIFY(!fsb5::validateFile(shortPath, &info, &err));
+    }
+
+    void extractMalformedFsbIsSkippedAndOtherBankContinues()
+    {
+        QTemporaryDir tmp;
+        QVERIFY(tmp.isValid());
+        const AppPaths paths(tmp.filePath("root"));
+        QVERIFY(paths.ensureLayout());
+        QVERIFY(writeFile(paths.bankDir() + "/Bad.bank", makeRealFsb5Bank(makeValidFsb5Bytes(true))));
+
+        ExtractWorker worker(paths, true);
+        WorkerRun run;
+        QObject::connect(&worker, &ExtractWorker::taskFinished, [&run](QString s) { run.finished << s; });
+        QObject::connect(&worker, &ExtractWorker::updateConsole, [&run](QString s) { run.logs << s; });
+        worker.extract_fsb();
+        QCOMPARE(run.finished.size(), 1);
+        QVERIFY(run.finished.first().contains(QStringLiteral("unsuccessful")));
+        QVERIFY(run.logs.join("\n").contains(QStringLiteral("failed FSB5 validation")));
+        const QDir wavGroup(paths.wavDir() + "/Bad[0]");
+        QVERIFY(wavGroup.entryList(QDir::Files).isEmpty());
+    }
+
+    void extractSanitizesSubsoundFileNames()
+    {
+        QTemporaryDir tmp;
+        QVERIFY(tmp.isValid());
+        const AppPaths paths(tmp.filePath("root"));
+        QVERIFY(paths.ensureLayout());
+        const QString longName = QString(100, QChar(0x4E2D)); // 100 个中文字符
+        const QByteArray pcm(64, '\x33');
+        const QByteArray fsb = fakefsb::makeFsb(QString(), 48000, 2, 16,
+                                                {QStringLiteral("dir/evil:name"), longName},
+                                                {pcm, pcm});
+        QVERIFY(writeFile(paths.bankDir() + "/Names.bank", fakefsb::makeBank(fsb)));
+        fakefsb::reset();
+        const WorkerRun run = runExtract(paths);
+        QVERIFY2(run.finished.first().contains(QStringLiteral("Extracting Bank files has finished")),
+                 qPrintable(run.logs.join("\n")));
+        const QDir group(paths.wavDir() + "/Names[0]");
+        const QStringList files = group.entryList(QDir::Files, QDir::Name);
+        QCOMPARE(files.size(), 3); // 2 wav + txt
+        QVERIFY(files.contains(QStringLiteral("dir_evil_name.wav")));
+        QVERIFY(!QDir(paths.wavDir() + "/Names[0]/dir").exists());
+        for (const QString &f : files) {
+            if (f.endsWith(".wav"))
+                QVERIFY(f.toUtf8().size() <= 255);
+        }
+    }
+
+    void extractHandlesUnalignedShortReads()
+    {
+        QTemporaryDir tmp;
+        QVERIFY(tmp.isValid());
+        const AppPaths paths(tmp.filePath("root"));
+        QVERIFY(paths.ensureLayout());
+        const QByteArray pcm(5000, '\x7f'); // 5000 bytes = 2500 frames mono PCM16
+        const QByteArray fsb = fakefsb::makeFsb(QString(), 48000, 1, 16,
+                                                {QStringLiteral("shortread")}, {pcm});
+        QVERIFY(writeFile(paths.bankDir() + "/Read.bank", fakefsb::makeBank(fsb)));
+        fakefsb::reset();
+        fakefsb::setReadChunkLimit(3071); // 奇数短读，跨帧边界
+        const WorkerRun run = runExtract(paths);
+        QVERIFY2(run.finished.first().contains(QStringLiteral("Extracting Bank files has finished")),
+                 qPrintable(run.logs.join("\n")));
+        const QByteArray wav = readFile(paths.wavDir() + "/Read[0]/shortread.wav");
+        QCOMPARE(wav.size(), 44 + pcm.size());
+        QCOMPARE(wav.mid(44), pcm);
+        QCOMPARE(wav.mid(40, 4), QByteArray("\x88\x13\x00\x00", 4)); // dataSize 5000
     }
 
     void rebuildBrokenBankFailsCleanly()

@@ -12,6 +12,7 @@
 
 #include <QByteArray>
 #include <QFile>
+#include <QSaveFile>
 #include <QFileInfo>
 #include <QVector>
 #include <QQueue>
@@ -19,6 +20,7 @@
 #include <cstring>
 #include <cstdint>
 #include <limits>
+#include <utility>
 #include <vector>
 
 namespace {
@@ -98,8 +100,16 @@ bool loadWav(const QString &path, PcmSound &out, FSBANK_RESULT &err)
         err = FSBANK_ERR_FILE_NOTFOUND;
         return false;
     }
+    if (f.size() < 44 || f.size() > std::numeric_limits<int>::max()) {
+        err = (f.size() > std::numeric_limits<int>::max()) ? FSBANK_ERR_MEMORY : FSBANK_ERR_INVALID_FORMAT;
+        return false;
+    }
     const QByteArray file = f.readAll();
     f.close();
+    if (file.size() != static_cast<int>(f.size())) {
+        err = FSBANK_ERR_MEMORY;
+        return false;
+    }
 
     if (file.size() < 44 || std::memcmp(file.constData(), "RIFF", 4) != 0
         || std::memcmp(file.constData() + 8, "WAVE", 4) != 0) {
@@ -119,7 +129,7 @@ bool loadWav(const QString &path, PcmSound &out, FSBANK_RESULT &err)
         const uchar *ck = base + pos;
         const quint32 ckSize = rd32(ck + 4);
         const int payload = pos + 8;
-        if (payload + static_cast<qint64>(ckSize) > total)
+        if (ckSize > static_cast<quint32>(total) || pos + 8 + static_cast<qint64>(ckSize) > total)
             break;
         if (std::memcmp(ck, "fmt ", 4) == 0 && ckSize >= 16) {
             formatTag = rd16(base + payload);
@@ -135,7 +145,10 @@ bool loadWav(const QString &path, PcmSound &out, FSBANK_RESULT &err)
             dataLen = static_cast<int>(ckSize);
             break;
         }
-        pos = payload + static_cast<int>(ckSize) + (ckSize & 1); // RIFF 块 2 字节对齐
+        const qint64 nextPos = static_cast<qint64>(payload) + ckSize + (ckSize & 1u);
+        if (nextPos > total)
+            break;
+        pos = static_cast<int>(nextPos); // RIFF 块 2 字节对齐
     }
 
     if (!haveFmt || dataPos < 0 || channels == 0 || rate == 0) {
@@ -161,15 +174,21 @@ bool loadWav(const QString &path, PcmSound &out, FSBANK_RESULT &err)
         err = FSBANK_ERR_INVALID_FORMAT;
         return false;
     }
-    const int frames = dataLen / frameBytes;
-    if (frames <= 0 || static_cast<quint64>(frames) >= (1ULL << 30)) {
+    const qint64 frames64 = static_cast<qint64>(dataLen) / frameBytes;
+    if (frames64 <= 0 || frames64 >= (1LL << 30)) {
         err = FSBANK_ERR_INVALID_FORMAT;
+        return false;
+    }
+    const int frames = static_cast<int>(frames64);
+    const qint64 pcmBytes64 = frames64 * channels * 2;
+    if (pcmBytes64 <= 0 || pcmBytes64 > std::numeric_limits<int>::max()) {
+        err = FSBANK_ERR_MEMORY;
         return false;
     }
 
     // 统一转换成 PCM16 LE
     QByteArray pcm;
-    pcm.resize(frames * channels * 2);
+    pcm.resize(static_cast<int>(pcmBytes64));
     short *dst = reinterpret_cast<short *>(pcm.data());
     const uchar *src = base + dataPos;
     const int sampleCount = frames * channels;
@@ -204,13 +223,15 @@ bool loadWav(const QString &path, PcmSound &out, FSBANK_RESULT &err)
     out.channels = channels;
     out.rate = rate;
     out.frames = static_cast<quint64>(frames);
-    out.pcm = pcm;
+    out.pcm = std::move(pcm);
     err = FSBANK_OK;
     return true;
 }
 
 quint32 appendSampleHeader(QByteArray &headers, const PcmSound &s, quint64 offset)
 {
+    if ((offset % 32ULL) != 0 || (offset / 32ULL) > 0x7FFFFFFULL || s.frames > 0x3FFFFFFFULL)
+        return 0;
     int freqIdx = 0;
     bool needFreqChunk = true;
     for (int i = 0; i < kFreqTableSize; ++i) {
@@ -244,6 +265,8 @@ quint32 appendSampleHeader(QByteArray &headers, const PcmSound &s, quint64 offse
 
     for (int i = 0; i < extras.size(); ++i) {
         const bool hasNext = (i + 1 < extras.size());
+        if (extras.at(i).payload.size() > 0xFFFFFF || extras.at(i).type > 0x7F)
+            return 0;
         const quint32 word = (hasNext ? 1u : 0u)
                              | (static_cast<quint32>(extras.at(i).payload.size()) << 1)
                              | (extras.at(i).type << 25);
@@ -289,7 +312,7 @@ FSBANK_RESULT FB_API FSBank_Build(const FSBANK_SUBSOUND *subSounds, unsigned int
 {
     if (!g_initialized)
         return FSBANK_ERR_UNINITIALIZED;
-    if (!subSounds || numSubSounds == 0 || !outputFileName || !outputFileName[0])
+    if (!subSounds || numSubSounds == 0 || numSubSounds > 100000u || !outputFileName || !outputFileName[0])
         return FSBANK_ERR_INVALID_PARAM;
 
     g_cancelRequested = false;
@@ -324,14 +347,18 @@ FSBANK_RESULT FB_API FSBank_Build(const FSBANK_SUBSOUND *subSounds, unsigned int
     }
     if (dataCursor == 0)
         return FSBANK_ERR_INVALID_PARAM;
-    if ((dataCursor / 32ULL) >= (1ULL << 27))
+    if ((dataCursor / 32ULL) > 0x7FFFFFFULL || dataCursor > static_cast<quint64>(std::numeric_limits<int>::max() - 4096))
         return FSBANK_ERR_MEMORY;
 
     // 2) 样本头区
     QByteArray sampleHeaders;
     sampleHeaders.reserve(static_cast<int>(numSubSounds) * 16);
-    for (unsigned int i = 0; i < numSubSounds; ++i)
-        appendSampleHeader(sampleHeaders, sounds[i], offsets[i]);
+    for (unsigned int i = 0; i < numSubSounds; ++i) {
+        if (appendSampleHeader(sampleHeaders, sounds[i], offsets[i]) == 0
+            || sampleHeaders.size() > std::numeric_limits<int>::max() / 2) {
+            return FSBANK_ERR_MEMORY;
+        }
+    }
     const int baseSampleHeaderSize = sampleHeaders.size();
 
     // 3) 名称表：n 个 u32 偏移 + NUL 结尾字符串；pad 让数据区起点 32 字节对齐
@@ -343,7 +370,10 @@ FSBANK_RESULT FB_API FSBank_Build(const FSBANK_SUBSOUND *subSounds, unsigned int
         QByteArray strings;
         for (int i = 0; i < n; ++i) {
             const QByteArray utf8 = names[i].toUtf8();
-            nameOffsets[i] = static_cast<quint32>(n * 4 + strings.size());
+            const qint64 offset64 = static_cast<qint64>(n) * 4 + strings.size();
+            if (offset64 > 0xFFFFFFFFLL || offset64 + utf8.size() + 1 > std::numeric_limits<int>::max())
+                return FSBANK_ERR_MEMORY;
+            nameOffsets[i] = static_cast<quint32>(offset64);
             strings.append(utf8);
             strings.append('\0');
         }
@@ -351,7 +381,8 @@ FSBANK_RESULT FB_API FSBank_Build(const FSBANK_SUBSOUND *subSounds, unsigned int
             appendU32(nameTable, nameOffsets[i]);
         nameTable.append(strings);
     }
-    int pad = static_cast<int>((32 - ((60 + baseSampleHeaderSize + nameTable.size()) % 32)) % 32);
+    const qint64 headerBase = 60LL + baseSampleHeaderSize + nameTable.size();
+    const int pad = static_cast<int>((32 - (headerBase % 32)) % 32);
     if (pad > 0) {
         if (writeNames)
             nameTable.append(QByteArray(pad, '\0'));
@@ -360,29 +391,21 @@ FSBANK_RESULT FB_API FSBank_Build(const FSBANK_SUBSOUND *subSounds, unsigned int
     }
     const int sampleHeaderSize = sampleHeaders.size();
     const int nameTableSize = writeNames ? nameTable.size() : 0;
+    const quint64 dataSize = dataCursor;
 
-    // 4) 数据区
-    QByteArray dataArea;
-    dataArea.reserve(static_cast<int>(dataCursor + 32));
-    for (unsigned int i = 0; i < numSubSounds; ++i) {
-        dataArea.append(sounds[i].pcm);
-        const int padTo32 = static_cast<int>((32 - (dataArea.size() % 32)) % 32);
-        if (padTo32 > 0)
-            dataArea.append(QByteArray(padTo32, '\0'));
-    }
-    const int dataPad = static_cast<int>((32 - (dataArea.size() % 32)) % 32);
-    if (dataPad > 0)
-        dataArea.append(QByteArray(dataPad, '\0'));
+    // 4) 组装 FSB5（直接在单一缓冲中写入数据区，避免整段二次拷贝）
+    const qint64 totalSize = 60LL + sampleHeaderSize + nameTableSize + static_cast<qint64>(dataSize);
+    if (totalSize <= 0 || totalSize > std::numeric_limits<int>::max())
+        return FSBANK_ERR_MEMORY;
 
-    // 5) 组装 FSB5
     QByteArray fsb;
-    fsb.reserve(60 + sampleHeaderSize + nameTableSize + dataArea.size());
+    fsb.reserve(static_cast<int>(totalSize));
     fsb.append("FSB5", 4);
     appendU32(fsb, 1);                                        // version
     appendU32(fsb, numSubSounds);                             // numSamples
     appendU32(fsb, static_cast<quint32>(sampleHeaderSize));   // sampleHeadersSize
     appendU32(fsb, static_cast<quint32>(nameTableSize));      // nameTableSize
-    appendU32(fsb, static_cast<quint32>(dataArea.size()));    // dataSize
+    appendU32(fsb, static_cast<quint32>(dataSize));           // dataSize
     appendU32(fsb, 2);                                        // mode = PCM16
     fsb.append(QByteArray(8, '\0'));                          // flags/zero
     fsb.append(QByteArray(16, '\0'));                         // hash
@@ -390,26 +413,40 @@ FSBANK_RESULT FB_API FSBank_Build(const FSBANK_SUBSOUND *subSounds, unsigned int
     Q_ASSERT(fsb.size() == 60);
     fsb.append(sampleHeaders);
     fsb.append(nameTable);
-    fsb.append(dataArea);
 
-    // 6) 可选加密（与官方 FSBank 输出一致，已用 FMOD 2.01.09 验证）
+    for (unsigned int i = 0; i < numSubSounds; ++i) {
+        fsb.append(sounds[i].pcm);
+        const int padTo32 = static_cast<int>((32 - (fsb.size() % 32)) % 32);
+        if (padTo32 > 0)
+            fsb.append(QByteArray(padTo32, '\0'));
+        QByteArray().swap(sounds[i].pcm);
+    }
+    const int dataPad = static_cast<int>((32 - (fsb.size() % 32)) % 32);
+    if (dataPad > 0)
+        fsb.append(QByteArray(dataPad, '\0'));
+    if (fsb.size() < 60 + sampleHeaderSize + nameTableSize + static_cast<int>(dataSize)
+        || fsb.size() > std::numeric_limits<int>::max())
+        return FSBANK_ERR_MEMORY;
+
+    // 5) 可选加密（与官方 FSBank 输出一致，已用 FMOD 2.01.09 验证）
     if (encryptKey && encryptKey[0]) {
         const QByteArray key = QByteArray::fromRawData(encryptKey, static_cast<int>(std::strlen(encryptKey)));
         encryptFsb(fsb, key);
     }
 
-    // 7) 写文件
+    // 6) 写文件
     const QString outPath = QString::fromUtf8(outputFileName);
-    QFile out(outPath);
-    if (!out.open(QIODevice::WriteOnly | QIODevice::Truncate))
+    QSaveFile out(outPath);
+    if (!out.open(QIODevice::WriteOnly))
         return FSBANK_ERR_FILE_OS;
     if (out.write(fsb) != fsb.size()) {
-        out.close();
+        out.cancelWriting();
         return FSBANK_ERR_FILE_OS;
     }
-    out.close();
+    if (!out.commit())
+        return FSBANK_ERR_FILE_OS;
 
-    g_lastFsb = fsb;
+    g_lastFsb = std::move(fsb);
     for (unsigned int i = 0; i < numSubSounds; ++i) {
         auto *item = new FSBANK_PROGRESSITEM;
         item->subSoundIndex = static_cast<int>(i);

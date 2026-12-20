@@ -2,6 +2,7 @@
 #include "bank_extract.h"
 #include "fileio.h"
 #include "autorelease_pool.h"
+#include "fsb5_validate.h"
 
 #include <QDir>
 #include <QFileInfo>
@@ -81,16 +82,45 @@ void convertSamplesToPcm16(FMOD_SOUND_FORMAT format, int bits, const char *src,
     }
 }
 
+
+// 将子声音名称规范为 iOS 可用的单个文件名（不含扩展名）。
+QString safeWavBaseName(const QString &rawName, int index)
+{
+    QString name = fileio::sanitizeFileName(rawName);
+    for (QChar &c : name) {
+        const ushort u = c.unicode();
+        if (u == '"' || u == '*' || u == '?' || c == '<' || c == '>' || c == '|')
+            c = QLatin1Char('_');
+    }
+    name = name.trimmed();
+    while (name.endsWith(QLatin1Char('.')) || name.endsWith(QLatin1Char(' ')))
+        name.chop(1);
+    if (name.isEmpty() || name == QStringLiteral(".") || name == QStringLiteral(".."))
+        name = QStringLiteral("sound_%1").arg(index);
+
+    const int kMaxBaseBytes = 160;
+    while (!name.isEmpty() && name.toUtf8().size() > kMaxBaseBytes)
+        name.chop(1);
+    name = name.trimmed();
+    while (name.endsWith(QLatin1Char('.')) || name.endsWith(QLatin1Char(' ')))
+        name.chop(1);
+    if (name.isEmpty())
+        name = QStringLiteral("sound_%1").arg(index);
+    return name;
+}
+
 } // namespace
 
-ExtractWorker::ExtractWorker(const AppPaths &paths, QObject *parent)
+ExtractWorker::ExtractWorker(const AppPaths &paths, bool validateFsb5, QObject *parent)
     : QObject(parent)
     , m_paths(paths)
+    , m_validateFsb5(validateFsb5)
 {
 }
 
 void ExtractWorker::extract_fsb()
 {
+    ScopedAutoreleasePool taskPool;
     bool hadError = false;
 
     QString layoutError;
@@ -174,6 +204,17 @@ void ExtractWorker::extract_fsb()
             }
 
             emit updateConsole(QStringLiteral("\nExtracting fsb file - %1\n").arg(QFileInfo(fsbPath).fileName()));
+
+            if (m_validateFsb5 && keyStorage.isEmpty()) {
+                fsb5::HeaderInfo fsbInfo;
+                QString fsbError;
+                if (!fsb5::validateFile(fsbPath, &fsbInfo, &fsbError)) {
+                    emit updateConsole(QStringLiteral("Error: %1 failed FSB5 validation: %2; skipped.")
+                                           .arg(QFileInfo(fsbPath).fileName(), fsbError));
+                    hadError = true;
+                    continue;
+                }
+            }
 
             FMOD_SOUND *sound = nullptr;
             result = FMOD_System_CreateSound(system, fsbPath.toUtf8().constData(), FMOD_OPENONLY, &exinfo, &sound);
@@ -312,9 +353,10 @@ ErrorChecks ExtractWorker::processSubSounds(FMOD_SOUND *sound,
         FMOD_SOUND_TYPE stype;
         FMOD_SOUND_FORMAT sformat;
 
-        unsigned int length = 0, dataLen = 0, nameLength = 256;
+        unsigned int length = 0, dataLen = 0;
+        const unsigned int nameLength = 256;
         int schannels = 0, sbits = 0, priority = 0;
-        char subsoundsName[256] = {};
+        char subsoundsName[257] = {};
         float ssamplerate = 0;
 
         result = FMOD_Sound_GetSubSound(sound, j, &sound_to_play);
@@ -340,12 +382,11 @@ ErrorChecks ExtractWorker::processSubSounds(FMOD_SOUND *sound,
             continue;
         }
 
-        QString subsoundName = QString::fromUtf8(subsoundsName);
-        if (subsoundName.isEmpty())
-            subsoundName = QStringLiteral("sound_%1").arg(j);
-
+        subsoundsName[256] = '\0';
+        const QString rawSubsoundName = QString::fromUtf8(subsoundsName);
         QDir dir(wavPath);
-        const QString baseName = subsoundName;
+        const QString baseName = safeWavBaseName(rawSubsoundName, j);
+        QString subsoundName = baseName;
         QString fileName = QStringLiteral("%1.wav").arg(baseName);
         for (int suffix = j; dir.exists(fileName); ++suffix) {
             subsoundName = QStringLiteral("%1_%2").arg(baseName).arg(suffix);
@@ -427,48 +468,67 @@ ErrorChecks ExtractWorker::processSubSounds(FMOD_SOUND *sound,
             continue;
         }
 
-        // 按“帧”分块读取并转换：每块 16384 帧，输出固定 2 字节/样本 PCM16
+        // 按字节流读取解码样本，保留跨块未成帧的残余字节。
         const quint32 kChunkFrames = 16384;
+        const quint32 kReadBytes = 65536;
         bool chunkError = false;
+        bool eof = false;
         quint64 framesWritten = 0;
+        QByteArray pending;
+        QByteArray readBuf;
         QByteArray srcBuffer;
         QByteArray outBuffer;
 
         while (framesWritten < totalFrames) {
             const quint32 wantFrames = static_cast<quint32>(
                 qMin<quint64>(kChunkFrames, static_cast<quint64>(totalFrames) - framesWritten));
-            srcBuffer.resize(static_cast<int>(wantFrames * srcFrameBytes));
-            quint32 framesRead = 0;
-            while (framesRead < wantFrames) {
+            const quint32 needBytes = wantFrames * srcFrameBytes;
+
+            while (!eof && pending.size() < static_cast<int>(needBytes)) {
+                const quint32 request = qMin<quint32>(kReadBytes, needBytes - static_cast<quint32>(pending.size()));
+                readBuf.resize(static_cast<int>(request));
                 dataLen = 0;
-                char *dst = srcBuffer.data() + static_cast<qint64>(framesRead) * srcFrameBytes;
-                const quint32 remainingBytes = (wantFrames - framesRead) * srcFrameBytes;
-                result = FMOD_Sound_ReadData(sound_to_play, dst, remainingBytes, &dataLen);
+                result = FMOD_Sound_ReadData(sound_to_play, readBuf.data(), request, &dataLen);
                 if (result != FMOD_OK) {
                     emit updateConsole(fmodErrorText(result));
                     chunkError = true;
                     break;
                 }
-                if (dataLen == 0)
+                if (dataLen == 0) {
+                    eof = true;
                     break;
-                const quint32 got = dataLen / srcFrameBytes;
-                if (got == 0)
+                }
+                if (dataLen > request) {
+                    emit updateConsole(QStringLiteral("Error: FMOD read exceeded requested buffer for %1.wav")
+                                           .arg(subsoundName));
+                    chunkError = true;
                     break;
-                framesRead += qMin<quint32>(wantFrames - framesRead, got);
+                }
+                pending.append(readBuf.constData(), static_cast<int>(dataLen));
             }
-            if (chunkError || framesRead == 0)
+            if (chunkError)
                 break;
 
+            const int completeBytes = (pending.size() / static_cast<int>(srcFrameBytes)) * static_cast<int>(srcFrameBytes);
+            if (completeBytes == 0) {
+                if (!eof) {
+                    emit updateConsole(QStringLiteral("Error: FMOD read made no frame progress for %1.wav").arg(subsoundName));
+                    chunkError = true;
+                }
+                break;
+            }
+
+            const quint32 framesRead = static_cast<quint32>(completeBytes) / srcFrameBytes;
             const quint32 outSampleCount = framesRead * static_cast<quint32>(schannels);
             outBuffer.resize(static_cast<int>(outSampleCount * 2));
-            convertSamplesToPcm16(sformat, sbits, srcBuffer.constData(), outSampleCount,
-                                  outBuffer.data());
+            convertSamplesToPcm16(sformat, sbits, pending.constData(), outSampleCount, outBuffer.data());
 
             if (file.write(outBuffer) != outBuffer.size()) {
                 emit updateConsole(QStringLiteral("Error: Failed to write raw wav chunk audio data!!!"));
                 chunkError = true;
                 break;
             }
+            pending.remove(0, completeBytes);
             framesWritten += framesRead;
         }
 

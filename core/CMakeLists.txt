@@ -8,6 +8,8 @@ add_library(fmodbank_core STATIC
     fmod_text.h
     bank_extract.h
     bank_extract.cpp
+    fsb5_validate.h
+    fsb5_validate.cpp
     extract_worker.h
     extract_worker.cpp
     rebuild_worker.h

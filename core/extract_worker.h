@@ -20,7 +20,7 @@ class ExtractWorker : public QObject
 {
     Q_OBJECT
 public:
-    explicit ExtractWorker(const AppPaths &paths, QObject *parent = nullptr);
+    explicit ExtractWorker(const AppPaths &paths, bool validateFsb5 = true, QObject *parent = nullptr);
 
 private:
     ErrorChecks handleExtractionError(ErrorChecks errorChecks,
@@ -47,6 +47,7 @@ signals:
 
 private:
     AppPaths m_paths;
+    bool m_validateFsb5 = true;
 };
 
 // ================================================

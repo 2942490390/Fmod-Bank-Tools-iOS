@@ -1,5 +1,6 @@
 #include "rebuild_worker.h"
 #include "fileio.h"
+#include "autorelease_pool.h"
 
 #include <QFileInfoList>
 #include <QRegularExpression>
@@ -7,6 +8,8 @@
 #include <QByteArray>
 #include <vector>
 #include <cstring>
+#include <QThread>
+#include <limits>
 
 RebuildWorker::RebuildWorker(const AppPaths &paths, const RebuildOptions &options, QObject *parent)
     : QObject(parent)
@@ -54,6 +57,7 @@ QString RebuildWorker::readPasswordForBank(const QString &bankBase, bool *ok, bo
 
 void RebuildWorker::rebuild_bank()
 {
+    ScopedAutoreleasePool taskPool;
     bool hadError = false;
 
     QString layoutError;
@@ -459,6 +463,16 @@ ErrorChecks RebuildWorker::bankRebuild(const QString &bankFile, const QString &b
                     return ErrorChecks::InvalidChunk;
                 }
             }
+            for (quint32 j = 0; j < fsbCount; ++j) {
+                const quint32 off = sndh_fsbOffset[static_cast<int>(j)];
+                const quint32 sz = sndh_fsbSize[static_cast<int>(j)];
+                if (off == 0 || sz == 0
+                    || static_cast<qint64>(off) > fileSize
+                    || static_cast<quint64>(sz) > static_cast<quint64>(fileSize - off)) {
+                    emit updateConsole(GlobalErrors::errorToString(ErrorChecks::InvalidChunk));
+                    return ErrorChecks::InvalidChunk;
+                }
+            }
             break;
         }
         case 0x4C425453: { // "STBL"
@@ -495,11 +509,17 @@ ErrorChecks RebuildWorker::bankRebuild(const QString &bankFile, const QString &b
                     file.seek(snd_location[static_cast<int>(j + 1)] + 4);
                     quint32 nextChunkSize = 0;
                     in >> nextChunkSize;
-                    if (in.status() != QDataStream::Ok || nextChunkSize < sndh_fsbSize[static_cast<int>(j + 1)]) {
+                    if (in.status() != QDataStream::Ok || nextChunkSize < sndh_fsbSize[static_cast<int>(j + 1)]
+                        || static_cast<qint64>(nextChunkSize) > fileSize) {
                         emit updateConsole(GlobalErrors::errorToString(ErrorChecks::InvalidChunk));
                         return ErrorChecks::InvalidChunk;
                     }
-                    snd_buffer[static_cast<int>(j + 1)] = nextChunkSize - sndh_fsbSize[static_cast<int>(j + 1)];
+                    const quint32 padBytes = nextChunkSize - sndh_fsbSize[static_cast<int>(j + 1)];
+                    if (static_cast<qint64>(padBytes) > fileSize) {
+                        emit updateConsole(GlobalErrors::errorToString(ErrorChecks::InvalidChunk));
+                        return ErrorChecks::InvalidChunk;
+                    }
+                    snd_buffer[static_cast<int>(j + 1)] = padBytes;
                 }
             }
             break;
@@ -527,9 +547,24 @@ ErrorChecks RebuildWorker::bankRebuild(const QString &bankFile, const QString &b
         emit updateConsole(QStringLiteral("%1%2").arg(GlobalErrors::errorToString(ErrorChecks::RebSndLocationError), bankName));
         return ErrorChecks::RebSndLocationError;
     }
+    if (sndh_fsbOffset.size() < static_cast<int>(fsbCount)
+        || sndh_fsbSize.size() < static_cast<int>(fsbCount)
+        || snd_buffer.size() < static_cast<int>(fsbCount)
+        || snd_location.size() < static_cast<int>(fsbCount)
+        || static_cast<qint64>(sndh_location) + static_cast<qint64>(fsbCount) * 8 > fileSize) {
+        emit updateConsole(GlobalErrors::errorToString(ErrorChecks::InvalidChunk));
+        return ErrorChecks::InvalidChunk;
+    }
 
     // 读取原始 bank 头部（至第一个 SND 数据块前），原样写入输出
-    file.seek(0);
+    if (sndh_fsbOffset[0] > static_cast<quint32>(std::numeric_limits<int>::max())) {
+        emit updateConsole(GlobalErrors::errorToString(ErrorChecks::InvalidChunk));
+        return ErrorChecks::InvalidChunk;
+    }
+    if (!file.seek(0)) {
+        emit updateConsole(GlobalErrors::errorToString(ErrorChecks::InvalidChunk));
+        return ErrorChecks::InvalidChunk;
+    }
     const QByteArray bankHeader = readBytes(in, static_cast<int>(sndh_fsbOffset[0]));
     file.close();
     if (static_cast<quint32>(bankHeader.size()) != sndh_fsbOffset[0]) {
@@ -564,7 +599,8 @@ ErrorChecks RebuildWorker::bankRebuild(const QString &bankFile, const QString &b
     for (quint32 i = 0; i < fsbCount; ++i) {
         const QString fsbFilePath = QStringLiteral("%1[%2].fsb").arg(fsbBase).arg(i);
         const QFileInfo info(fsbFilePath);
-        if (info.exists()) {
+        if (info.exists() && info.size() > 0
+            && static_cast<quint64>(info.size()) <= std::numeric_limits<quint32>::max()) {
             fsbSizes[static_cast<int>(i)] = static_cast<quint32>(info.size());
         } else {
             emit updateConsole(QStringLiteral("%1%2").arg(GlobalErrors::errorToString(ErrorChecks::RebNoFSBFound), fsbFilePath));
@@ -575,8 +611,15 @@ ErrorChecks RebuildWorker::bankRebuild(const QString &bankFile, const QString &b
 
     if (fsbCount > 1) {
         for (quint32 i = 0; i < fsbCount - 1; ++i) {
-            sndh_fsbOffset[static_cast<int>(i + 1)] =
-                sndh_fsbOffset[static_cast<int>(i)] + fsbSizes[static_cast<int>(i)] + snd_buffer[static_cast<int>(i + 1)] + 8;
+            const quint64 nextOffset = static_cast<quint64>(sndh_fsbOffset[static_cast<int>(i)])
+                                       + fsbSizes[static_cast<int>(i)]
+                                       + snd_buffer[static_cast<int>(i + 1)] + 8ULL;
+            if (nextOffset > std::numeric_limits<quint32>::max()) {
+                emit updateConsole(GlobalErrors::errorToString(ErrorChecks::InvalidChunk));
+                bankoutFile.close();
+                return ErrorChecks::InvalidChunk;
+            }
+            sndh_fsbOffset[static_cast<int>(i + 1)] = static_cast<quint32>(nextOffset);
         }
     }
 
@@ -604,8 +647,14 @@ ErrorChecks RebuildWorker::bankRebuild(const QString &bankFile, const QString &b
         fsbIn.setVersion(QDataStream::Qt_DefaultCompiledVersion);
         fsbIn.setByteOrder(QDataStream::LittleEndian);
 
+        const quint64 fsbTmpSize64 = static_cast<quint64>(fsbSizes[static_cast<int>(i)]) + snd_buffer[static_cast<int>(i)];
+        if (fsbTmpSize64 > std::numeric_limits<quint32>::max()) {
+            emit updateConsole(GlobalErrors::errorToString(ErrorChecks::InvalidChunk));
+            bankoutFile.close();
+            return ErrorChecks::InvalidChunk;
+        }
         bankoutFile.write("SND ", 4);
-        const quint32 fsbTmpSize = fsbSizes[static_cast<int>(i)] + snd_buffer[static_cast<int>(i)];
+        const quint32 fsbTmpSize = static_cast<quint32>(fsbTmpSize64);
         bankoutFile.write(reinterpret_cast<const char *>(&fsbTmpSize), 4);
 
         const quint32 bufferSize = snd_buffer[static_cast<int>(i)];
@@ -645,6 +694,9 @@ QByteArray RebuildWorker::readBytes(QDataStream &in, int size)
     if (size <= 0)
         return QByteArray();
     QByteArray buffer(size, 0);
-    in.readRawData(buffer.data(), size);
+    const int got = in.readRawData(buffer.data(), size);
+    if (got <= 0)
+        return QByteArray();
+    buffer.resize(got);
     return buffer;
 }

@@ -17,6 +17,7 @@
 // 常量与工具
 // ============================================================
 namespace {
+int gReadChunkLimit = 0;
 
 quint32 fnv1a(const QByteArray &data)
 {
@@ -194,6 +195,12 @@ void reset()
     gBuildCount = 0;
     gProgressItems.clear();
     gProgressIndex = 0;
+    gReadChunkLimit = 0;
+}
+
+void setReadChunkLimit(int bytes)
+{
+    gReadChunkLimit = bytes > 0 ? bytes : 0;
 }
 
 QByteArray makeFsb(const QString &encryptKey, quint32 sampleRate, quint16 channels, quint32 bits,
@@ -523,7 +530,9 @@ FMOD_RESULT F_API FMOD_Sound_ReadData(FMOD_SOUND *sound, void *buffer, unsigned 
         return FMOD_OK;
     }
     const size_t available = data.size() - sound->readPos;
-    const size_t n = qMin<size_t>(length, available);
+    size_t n = qMin<size_t>(length, available);
+    if (gReadChunkLimit > 0)
+        n = qMin<size_t>(n, static_cast<size_t>(gReadChunkLimit));
     std::memcpy(buffer, data.data() + sound->readPos, n);
     sound->readPos += n;
     *read = static_cast<unsigned int>(n);

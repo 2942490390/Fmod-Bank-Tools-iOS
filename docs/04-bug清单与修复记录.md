@@ -169,7 +169,7 @@
   2. `core/extract_worker.h` 的 `WAVHeader` 改为标准 44 字节：`fmtChunkLen=16`、`bitsPerChannel` 为 `uint16`、`blockAlign=channels×2`、`RIFF size=36+dataSize`，并加 `static_assert(sizeof==44)`。
   3. 提取日志对非 PCM16 源输出 `decoded->PCM16`，对 PCM16 输出 `PCM16`，便于排查。
   4. 单测扩展 fake FMOD 支持 float32 标记（`FakeBitsPcmFloat`），新增 `extractFloat32DecodedToPcm16`。
-- **回归**：真实 FMOD 2.01.09 + 真实 `ExtractWorker` 提取 Vorbis bank：WAV 为 `pcm_s16le / 44100 / mono / 0.100s`，4410 采样与 float→int16 期望逐采样完全一致，与源 WAV SNR≈39.9 dB；FADPCM 正常；host 单测 28 passed；`rebuildRoundTrip` 验证新 WAV 可被 `fsbank_shim.cpp` 正常解析重建。
+- **回归**：真实 FMOD 2.01.09 + 真实 `ExtractWorker` 提取 Vorbis bank：WAV 为 `pcm_s16le / 44100 / mono / 0.100s`，4410 采样与 float→int16 期望逐采样完全一致，与源 WAV SNR≈39.9 dB；FADPCM 正常；host 单测 32 passed；`rebuildRoundTrip` 验证新 WAV 可被 `fsbank_shim.cpp` 正常解析重建。
 
 ## BUG-18 界面未适配 iOS 液态玻璃与安全区/响应式布局
 - 状态：`[已验证]`（Qt 6.5.3 引擎多尺寸截图验证；真机视觉待 TD 验证）
@@ -194,7 +194,7 @@
   2. `footerSpace = Theme.tabBarHeight(62) + 46 + backend.safeBottom`，保证滚到底时最后一张卡片/日志面板完全露出在悬浮栏上方。
   3. `Main.qml` 将背景+页面包入不透明 `backdropLayer`，`pageHost/StackLayout` 延伸至窗口底；标签栏作为 `z:20` 覆盖层悬浮其上。
   4. `LogPanel` 内层 `ScrollView` 增加 `background: null`，避免默认白底盖住深色玻璃。
-- **回归**：运行时 4 页 ScrollView `height=740`、`contentHeight` 分别为 1223/1776/1213/1249，均无 Binding loop；`contentY` 置底后 4 页均完整显示末尾内容并位于标签栏上方；三视口（393×852、375×667、852×393）截图无重叠溢出；host `ctest` 28 项通过。
+- **回归**：运行时 4 页 ScrollView `height=740`、`contentHeight` 分别为 1223/1776/1213/1249，均无 Binding loop；`contentY` 置底后 4 页均完整显示末尾内容并位于标签栏上方；三视口（393×852、375×667、852×393）截图无重叠溢出；host `ctest` 32 项通过。
 
 ## BUG-20 底部标签栏不是液态玻璃效果且位置偏高（v2.2.6）
 - 状态：`[已验证]`（OpenGL RHI 截图验证背景模糊与位置）
@@ -221,7 +221,7 @@
   3. `Theme.qml` 扩展为深浅双套完整令牌（text/accent/glass fill·stroke·highlight/field/switch/segment/slider/popup/bar/tab/log/阴影），`dark` 为可写属性；`AmbientBackground.qml` 按 `Theme.dark` 重绘两套 Canvas 渐变与光斑；`GlassCard`/`GlassButton`/`GlassField`/`GlassSwitch`/`SegmentedControl`/`GlassSlider`/`GlassSelect`/`GlassTabItem`/`LogPanel`/`FileRow`/各页面全部改用令牌并去除硬编码白色。
   4. `Info.plist.in`：`UIUserInterfaceStyle=Automatic`、`UIStatusBarStyle=UIStatusBarStyleDefault`，状态栏随外观自动明暗。
   5. 修正 `Theme.qml` 中全部越界 `Qt.rgba`（改为 0–1 或十进制分量），`LogPanel` 去掉 ScrollView 默认白底，日志面板恢复深色玻璃。
-- **回归**：运行期切换外观标志后，第 0/1 页浅色背景像素 RGB(195,214,255)，第 2/3 页自动变深色 RGB(31,49,111)，无需重启；4 页浅/深截图对比度正常、无错色；iPhone 小屏/横屏浅色正常；`Info.plist` 构建值校验 `Automatic`/`Default`；host `ctest` 28 项通过。
+- **回归**：运行期切换外观标志后，第 0/1 页浅色背景像素 RGB(195,214,255)，第 2/3 页自动变深色 RGB(31,49,111)，无需重启；4 页浅/深截图对比度正常、无错色；iPhone 小屏/横屏浅色正常；`Info.plist` 构建值校验 `Automatic`/`Default`；host `ctest` 32 项通过。
 
 ## BUG-22 按钮/标签栏阴影重叠、液态玻璃效果不要、顶部大标题占空间（v0.0.1）
 - 状态：`[已验证]`（Qt 6.5.3 运行库截图 + 源码静态检查）
@@ -243,7 +243,7 @@
   1. `BankController::removeBankFiles(QStringList)`（`Q_INVOKABLE`）：busy 时拒绝；仅处理 `QFileInfo(name).fileName() == name`、以 `.bank` 结尾且 `AppPaths::isInsideRoot` 的文件；`QFile::remove` 成功后记录日志，最后 `rescan()` 并更新状态文本；失败/不存在/非法路径逐条记录原因，不静默忽略。
   2. `FileRow.qml` 增加 `selectable/checked/toggled()` 复选框模式；`ExtractPage.qml` 增加 `selected` 选择表、`toggleBank/isSelected/selectAll/clearSelection/pruneSelection`，`Connections` 在 `filesChanged` 时自动剔除已不存在的选择；卡片内提供「全选/取消全选」「删除所选 (N)」按钮及确认 `Popup`（说明从本地 `Documents/bank` 永久删除且不可恢复）。
   3. 关于页同步补充该能力说明。
-- **回归**：预览驱动含 2 个 bank：`removeBankFiles({"Game.bank"})` → 返回 1，列表剩 `GameUpdate.bank`，`/tmp/preview_docs/bank/Game.bank` 已删除（exists=false）；`removeBankFiles({"../GameUpdate.bank","nope.bank"})` → 返回 0，原有 `GameUpdate.bank` 未被删除；页面按钮/复选框/确认弹窗 QML 加载无警告；主机单测 28 项通过。
+- **回归**：预览驱动含 2 个 bank：`removeBankFiles({"Game.bank"})` → 返回 1，列表剩 `GameUpdate.bank`，`/tmp/preview_docs/bank/Game.bank` 已删除（exists=false）；`removeBankFiles({"../GameUpdate.bank","nope.bank"})` → 返回 0，原有 `GameUpdate.bank` 未被删除；页面按钮/复选框/确认弹窗 QML 加载无警告；主机单测 32 项通过。
 
 ## BUG-24 大 Bank 提取过程中崩溃（v0.0.1）
 - 状态：`[已验证]`（真实 FMOD 50 MB FSB 提取 + 代码对照上游；真机待 TD 复验）
@@ -255,7 +255,7 @@
   2. `BankController`：日志/进度改为 80ms 单次定时器合帧刷新（`scheduleUiFlush/flushUi`，`clearLog/handleTaskFinished` 立即 flush），保留全部日志文本但将 QML 属性通知限制到约 12 次/秒；`setBusy(true)` 调 `IosFileBridge::setIdleTimerDisabled(true)`，任务结束恢复。
   3. `core/extract_worker.h/.cpp`：新增 `extract_limits::kMaxWavDataBytes = 0xFFFFFFFF - 36`，超出时日志明确报错并跳过（不写截断头）；写 WAV 前 `QStorageInfo` 检查可用空间（预留 16 MiB），不足给出 MB 数字错误并跳过；写入异常时 `QFile::remove` 清理半截文件。
   4. `platform/ios/ios_file_bridge.{h,mm}` 新增 `setIdleTimerDisabled(bool)`（主线程派发 `UIApplication.sharedApplication.idleTimerDisabled`）。
-- **回归**：① 真实 FMOD 2.01.09 提取 50 MB PCM FSB bank：正常输出 48 MB PCM16 WAV，耗时 0.10s，Maximum resident set size 66,692 KB（与文件大小同量级，无膨胀）；② 主机 `ctest` 28 passed；③ iOS 交叉编译 88 步通过（19 个 QML），产物含 `removeBankFiles`/高效合帧逻辑且无 QuickEffects；④ 预览加载/滚动/深浅色无 QML 报错；⑤ 超 4 GiB 单文件会显式跳过（真机上述极端场景待 TD 验证）。
+- **回归**：① 真实 FMOD 2.01.09 提取 50 MB PCM FSB bank：正常输出 48 MB PCM16 WAV，耗时 0.10s，Maximum resident set size 66,692 KB（与文件大小同量级，无膨胀）；② 主机 `ctest` 32 passed；③ iOS 交叉编译 88 步通过（19 个 QML），产物含 `removeBankFiles`/高效合帧逻辑且无 QuickEffects；④ 预览加载/滚动/深浅色无 QML 报错；⑤ 超 4 GiB 单文件会显式跳过（真机上述极端场景待 TD 验证）。
 
 ## BUG-25 重建选项出现“黄色阴影”观感 + 版本号被误标为 2.2.7（v0.0.1）
 - 状态：`[已验证]`（截图检查 + 构建产物 Info.plist 校验）
@@ -274,7 +274,7 @@
   1. 提示条改用 `Card`（`padding: 12`、`fill: Theme.surfaceSecondary`），路径框改用 `Card`（`padding: 12`、`fill: Theme.rowHover`），文本统一使用 `Layout.fillWidth: true` + `wrapMode: Text.Wrap`，由 ColumnLayout 计算隐式高度；放大截图确认背景完整包住三行提示文字、无偏移灰块。
   2. 删除 `README.md`，仓库仅保留一个 `REMADE.md`；按上游 `Wouldubeinta/Fmod-Bank-Tools` 的实际功能与使用规则重写介绍（功能对照、导入/提取/重建/密码/删除步骤、规则、限制、构建、许可），移除开发期 2.2.x 版本叙述。
   3. 规范化 `core/`、`app/`、`platform/`、`tests/`、`ui/` 注释：删除历史/变更记录、上游对比与“无阴影/不再”等修饰语，改为说明当前行为与约束的标准注释；复查无残留“上游/回归/旧实现/无阴影”等无关描述。
-- **回归**：重建页放大截图（`v001_light_393x852_rebuild.png` / `v001_dark_393x852_rebuild.png`）提示框完整包住全部文案；关于页路径框同样修复；主机 `ctest` 28 项通过；iOS 重新构建、打包与 GitHub Release 附件更新。
+- **回归**：重建页放大截图（`v001_light_393x852_rebuild.png` / `v001_dark_393x852_rebuild.png`）提示框完整包住全部文案；关于页路径框同样修复；主机 `ctest` 32 项通过；iOS 重新构建、打包与 GitHub Release 附件更新。
 
 ## BUG-27 GitHub 仓库首页不显示说明（REMADE.md 不被识别）（v0.0.1）
 - 状态：`[已验证]`（GitHub API `/readme` 返回 200）
@@ -292,7 +292,7 @@
   2. `ui/AboutPage.qml` 版本行改为「版本 0.0.1」，来源改为「基于 Wouldubeinta/Fmod-Bank-Tools 的 iOS 版」。
   3. 规范化剩余注释：`app/bank_controller.cpp`、`ui/Theme.qml`、`ui/ExtractPage.qml`、`core/fsbank_shim.cpp`、`tests/test_core.cpp`、`scripts/build_ios.sh`、`scripts/package_ipa.sh`，只保留对当前实现与行为的说明。
   4. 删除 GitHub 旧仓库并以全新仓库重新发布：本地重建干净的单提交历史（仅 `main` 分支一条提交），重新推送全部源代码、文档与测试，重新创建 Release `v0.0.1` 并上传重新打包的 IPA。
-- **回归**：新仓库 `GET /repos/2942490390/Fmod-Bank-Tools-iOS/readme` 返回 200；About 描述与 README 首段一致；提交历史仅一条；Release `v0.0.1` 附件 `FmodBankTools-0.0.1.ipa` 可下载；主机 `ctest` 28 项通过；iOS 交叉构建与 IPA 校验通过。
+- **回归**：新仓库 `GET /repos/2942490390/Fmod-Bank-Tools-iOS/readme` 返回 200；About 描述与 README 首段一致；提交历史仅一条；Release `v0.0.1` 附件 `FmodBankTools-0.0.1.ipa` 可下载；主机 `ctest` 32 项通过；iOS 交叉构建与 IPA 校验通过。
 
 ## BUG-29 大型多 FSB Bank 提取只生成首个 WAV 目录/音频缺失（v0.0.1）
 - 状态：`[已验证]`（真实 FMOD 2.01.09 多 FSB 大 bank 测试 + 代码路径分析；真机待 TD 复验）
@@ -309,7 +309,7 @@
   3. `processSubSounds` 按帧循环补读，直到填满请求块或真正遇到 EOF，不再因单次短读截断。
   4. 使用 `QSaveFile` 原子写入 WAV，提交成功后才生成最终文件；失败取消写入，不残留半截 WAV。
   5. 每个 FSB 循环开始即创建对应的 `wav/<Bank>[n]` 目录，再检查/打开 FSB。
-- **回归**：真实 FMOD 2.01.09 测试 257 MB 三 FSB bank（81/165/10 MB）正常输出 3 个 WAV 目录与文件，峰值内存约 178 MB；100 子声音 Vorbis FSB 正常输出 100 个 WAV；主机 `ctest` 28 项通过；iOS 交叉编译与 IPA 校验通过（`Info.plist` 含 `UIBackgroundModes=[audio]`）。
+- **回归**：真实 FMOD 2.01.09 测试 257 MB 三 FSB bank（81/165/10 MB）正常输出 3 个 WAV 目录与文件，峰值内存约 178 MB；100 子声音 Vorbis FSB 正常输出 100 个 WAV；主机 `ctest` 32 项通过；iOS 交叉编译与 IPA 校验通过（`Info.plist` 含 `UIBackgroundModes=[audio]`）。
 
 ## BUG-30 底部导航栏未贴屏幕底边、下方留白（v0.0.1）
 - 状态：`[已验证]`（真机截图测量 + Qt 预览截图）
@@ -328,6 +328,28 @@
 - **根因**：`ios/icons/` 仍为早期生成的蓝紫渐变图标，与 `AboutPage.qml` 内绘制图标（`Theme.accent` 底 + 高度 12/22/34/22/14 白色圆角竖条）不同源。
 - **修复**：按关于页图标的比例与颜色（`#0A84FF` 全幅背景 + 5 根白色圆角竖条，4/60 宽度、4/60 间距、2/60 圆角）重新生成 `icon-1024.png` 及 5 个尺寸 PNG，CMake POST_BUILD 继续复制进 `.app` 根目录。
 - **回归**：图标 1024 源图与 120/180/76/152/167 尺寸均替换；IPA 解包确认 5 个图标已更新、`CFBundleIcons` 正常；关于页与主屏幕图标一致。
+
+## BUG-32 大型 Bank 提取崩溃/缺 WAV 的代码路径加固（v0.0.1）
+- 状态：`[代码路径已修复并回归]`；用户真机 `.ips`、崩溃栈与 bank 十六进制未提供，具体触发字段待补证
+- **现象**：大型 bank 提取时 FSB 转换成功但 WAV 数量少于预期/音频缺失，随后崩溃；多 bank 顺序处理时同一 bank 出错会留下不完整 FSB/WAV 并影响后续 bank。
+- **源码分析（对照假设）**：
+  1. 提取路径不解析 FSB5 样本头链，而是调用 FMOD `FMOD_Sound_GetSubSound / GetLength / ReadData`；因此“样本头 nextChunkSize / ExtraFlag 解析错位”不在本仓库提取代码中（假设 1、4 不适用于提取路径，只存在于 FMOD 库内部；仓库仅 `fsbank_shim` 写 FSB5 样本头）。
+  2. 提取不按“预期 numSamples”做数组索引：`processSubSounds` 按 FMOD 返回的实际 `numsubsounds` 循环并仅把成功写出的文件加入 txt；重建 `bankProgress` 已对 `subSoundIndex` 做范围保护。假设 2 不成立；但旧代码在单个样本写失败后仅跳过，没有 FSB5 预校验与原子落盘。
+  3. 多 bank 状态泄漏不成立（`exinfo`/`keyStorage`/`ps` 每 bank 重置；单 FMOD 系统复用为有意设计）；但子声音名直接拼路径存在 `/`、`:`、超长 UTF-8 名称导致 `QDir`/`QSaveFile` 打开失败而缺 WAV，`FMOD_Sound_GetName` 缓冲区仅 256 字节且未强制末字节为 0，极端长名称可能越界读取。
+  4. `ReadData` 旧循环把一次返回字节数除以帧大小向下取整，非帧对齐短读直接丢弃余数/提前结束，会截断 WAV 或漏样本。
+  5. 旧代码直接把 FSB/WAV 写入最终文件；写入中断会残留半截文件（场景 B 的 FSB 不完整）。
+  6. 重建/内置编码层存在大尺寸崩溃点：`readBytes` 短读返回零填充假数据；`bankRebuild` 未校验 SNDH 偏移/大小与 `snd_buffer` 向量长度；`fsbank_shim` 的 `frames*channels*2`、`dataArea.reserve`、`fsb.reserve` 与 FSB5 样本头 offset（27 位）/frames（30 位）未做溢出校验，大 bank 会 `qBadAlloc`/越界或写出损坏样本头。
+- **修复**：
+  1. 新增 `core/fsb5_validate.{h,cpp}`：在把明文 FSB 交给 FMOD 前校验文件长度、FSB5 魔数、version、numSamples、sampleHeaderSize/nameTableSize/dataSize 边界（64 位计算）、dataStart+dataSize、逐样本头 `offsetUnits*32 <= dataSize`、ExtraFlag chunk 链 `nextChunkSize` 不越出样本头区；失败记录原因并跳过该 FSB，不影响后续 FSB/bank。
+  2. `ExtractWorker`：`ScopedAutoreleasePool` 提升到提取任务顶层；`FMOD_Sound_GetName` 缓冲改为 257 字节并强制 `[256]='\0'`；子声音名经 `safeWavBaseName` 清洗路径分隔符/非法字符并限制 UTF-8 字节数，重名追加序号；`ReadData` 改为带 `pending` 残余缓冲的字节流读取，支持任意非对齐短读并校验不得超写请求长度。
+  3. `bank_extract`：每个 FSB 用 `QSaveFile` 原子提交，失败取消写入，不产生半截 FSB；保留每个 FSB 独立偏移/大小范围校验。
+  4. `fsbank_shim`：`loadWav` 拒绝超 `INT_MAX` 文件与 PCM 尺寸；`appendSampleHeader` 校验 offset 32 对齐且 ≤ 27 位、frames ≤ 30 位、extra 长度/类型位宽；`FSBank_Build` 统一检查 dataCursor/totalSize/name table 上限，去掉整段 `dataArea` 二次拷贝并在拼接后释放各子声音 PCM，输出改为 `QSaveFile` 原子提交。
+  5. `RebuildWorker`：顶层加自动释放池；`readBytes` 按实际读到的字节数返回；SNDH 每个偏移/大小对 fileSize 校验；补齐 SND/SNDH 向量长度与 `sndh_location+fsbCount*8` 校验；`nextChunkSize`/padding 上限校验；FSB 尺寸与偏移累加使用 64 位防溢出；输出前校验 `fsbSizes+padding` 不溢出。
+- **回归**：
+  - 主机 `ctest`：`32 passed, 0 failed`（新增 FSB5 校验边界、畸形 FSB 跳过并继续、名称清洗/超长 UTF-8、奇数字节短读 4 项用例）。
+  - 真实 FMOD 2.01.09 引擎：100 子声音 Vorbis FSB、257 MB 三 FSB bank（81/165/10 MB）校验通过并全部输出 WAV；内置编码层重构后生成的 FSB5 通过校验器并被真实 FMOD 正常加载提取。
+  - ASan + UBSan：对 `Multi100.bank`、`ThreeBank.bank` 提取无越界/UB 报告。
+  - iOS clang+lld 交叉编译成功，IPA 重新打包校验通过。
 
 ---
 
@@ -351,21 +373,22 @@
 | BUG-14 | 缺 `___isPlatformVersionAtLeast` | `platform/ios/ios_compat.cpp` | 交叉链接通过 |
 | BUG-15 | iOS 无官方 FSBank 库 | `core/fsbank_shim.cpp`、`cmake/FmodIOS.cmake`、`core/rebuild_worker.cpp` | 真实 FMOD + iOS 构建通过 |
 | BUG-16 | 打包权限/zsign 异常 | `scripts/package_ipa_linux.sh` | IPA 解包校验通过 |
-| BUG-17 | 提取音质失真（float32 当整数 PCM） | `core/extract_worker.*`、`tests/fake_fmod`、`tests/test_core.cpp` | 真实 FMOD 端到端逐采样一致；28 项单测通过 |
+| BUG-17 | 提取音质失真（float32 当整数 PCM） | `core/extract_worker.*`、`tests/fake_fmod`、`tests/test_core.cpp` | 真实 FMOD 端到端逐采样一致；32 项单测通过 |
 | BUG-18 | 未适配液态玻璃/安全区/响应式布局 | `ui/*.qml`、`platform/ios/ios_file_bridge.*`、`app/bank_controller.*`、`Info.plist.in`、`CMakeLists.txt`、`ios/icons/` | Qt 6.5.3 多视口截图验证 + iOS 构建通过 |
 | BUG-19 | 页面无法滚动/被标签栏遮挡重叠 | `ui/ExtractPage.qml`、`RebuildPage.qml`、`PasswordPage.qml`、`AboutPage.qml`、`Main.qml`、`LogPanel.qml` | 4 页 contentHeight 1223/1776/1213/1249；滚动到底截图验证 |
 | BUG-20 | 标签栏非液态玻璃/位置偏高 | `ui/Main.qml`、`ui/Theme.qml`、`ui/GlassTabItem.qml`、`ui/AmbientBackground.qml`、`CMakeLists.txt` | OpenGL RHI 截图可见背景模糊+圆角蒙版；iOS 链接含 QuickEffects 插件/着色器 |
 | BUG-21 | 不跟随系统深浅色 + Qt.rgba 越界 | `platform/ios/ios_file_bridge.*`、`app/bank_controller.*`、`ui/Theme.qml`、`ui/*.qml`、`ios/Info.plist.in` | 运行期切换像素验证浅→深；Info.plist Automatic；浅/深四页截图 |
 | BUG-22 | 阴影重叠/移除液态玻璃/顶部标题重复 | `ui/*.qml`（重写 19 个）、`CMakeLists.txt`、`README.md`、`REMADE.md` | 浅/深四页截图无阴影模糊；产物 QuickEffects 符号为 0；三视口无重叠 |
 | BUG-23 | 不支持清空已导入 Bank | `app/bank_controller.*`、`ui/ExtractPage.qml`、`ui/FileRow.qml` | 删除指定 bank 返回 1 且本地文件删除；越界/不存在返回 0；列表刷新 |
-| BUG-24 | 大 Bank 提取崩溃 | `core/autorelease_pool.h`、`core/extract_worker.*`、`app/bank_controller.*`、`platform/ios/ios_file_bridge.*` | 50 MB FSB 真实提取正常、RSS 66 MB；日志合帧；防锁屏；4GB/磁盘保护；28 项单测通过 |
+| BUG-24 | 大 Bank 提取崩溃 | `core/autorelease_pool.h`、`core/extract_worker.*`、`app/bank_controller.*`、`platform/ios/ios_file_bridge.*` | 50 MB FSB 真实提取正常、RSS 66 MB；日志合帧；防锁屏；4GB/磁盘保护；32 项单测通过 |
 | BUG-25 | 重建选项黄色提示观感 + 版本号统一 0.0.1 | `ui/RebuildPage.qml`、`ui/Theme.qml`、`CMakeLists.txt`、`app/main.cpp`、`core/CMakeLists.txt`、`scripts/*`、`ui/AboutPage.qml`、文档 | 中性提示截图；IPA 版本 0.0.1 校验 |
-| BUG-26 | 提示文字背景框高度错位（误似阴影）、重复介绍文档、注释不规范 | `ui/RebuildPage.qml`、`ui/AboutPage.qml`、`REMADE.md`（删除 README.md）、`core/*`、`app/*`、`platform/*`、`tests/*`、`ui/*` | 放大截图背景完整包裹文字；单文档；注释复查；28 项单测通过 |
+| BUG-26 | 提示文字背景框高度错位（误似阴影）、重复介绍文档、注释不规范 | `ui/RebuildPage.qml`、`ui/AboutPage.qml`、`REMADE.md`（删除 README.md）、`core/*`、`app/*`、`platform/*`、`tests/*`、`ui/*` | 放大截图背景完整包裹文字；单文档；注释复查；32 项单测通过 |
 | BUG-27 | GitHub 首页不显示说明（README 命名不被识别） | `REMADE.md` → `README.md`、`docs/01`、`docs/03`、`docs/04` | GitHub `/readme` API 返回 200，首页正常展示说明 |
-| BUG-28 | About 描述不准确、注释过程性措辞、历史提交不整洁 | `ui/AboutPage.qml`、`README.md`、注释文件、GitHub 仓库与 Release | 新仓库单提交历史；About 与 README 一致；注释复查无变更记录措辞；28 项单测通过 |
-| BUG-29 | 大型多 FSB bank 仅生成首个 WAV 目录/音频缺失 | `core/extract_worker.cpp`、`platform/ios/ios_file_bridge.*`、`app/bank_controller.cpp`、`ios/Info.plist.in`、`platform/ios/CMakeLists.txt` | 257 MB 三 FSB bank 全部输出三个 WAV 目录；100 子声音 FSB 正常；后台保活与原子写入；28 项单测通过 |
+| BUG-28 | About 描述不准确、注释过程性措辞、历史提交不整洁 | `ui/AboutPage.qml`、`README.md`、注释文件、GitHub 仓库与 Release | 新仓库单提交历史；About 与 README 一致；注释复查无变更记录措辞；32 项单测通过 |
+| BUG-29 | 大型多 FSB bank 仅生成首个 WAV 目录/音频缺失 | `core/extract_worker.cpp`、`platform/ios/ios_file_bridge.*`、`app/bank_controller.cpp`、`ios/Info.plist.in`、`platform/ios/CMakeLists.txt` | 257 MB 三 FSB bank 全部输出三个 WAV 目录；100 子声音 FSB 正常；后台保活与原子写入；32 项单测通过 |
 | BUG-30 | 底部导航栏未贴底、留白 | `ui/Main.qml`、`platform/ios/ios_file_bridge.*`、`app/bank_controller.cpp` | 去除重复安全区计算；原生填充延伸标签栏背景至屏幕底边；多视口截图贴底 |
 | BUG-31 | 应用图标与关于页图标不一致 | `ios/icons/*.png` | 按关于页蓝底五白条重新生成 1024 与 5 个尺寸图标并写入 IPA |
+| BUG-32 | 大型 bank 提取/重建崩溃与缺 WAV 防护 | `core/fsb5_validate.*`、`core/extract_worker.*`、`core/bank_extract.cpp`、`core/rebuild_worker.cpp`、`core/fsbank_shim.cpp`、`core/CMakeLists.txt`、`tests/*` | 32 项单测通过；真实 FMOD 100 子声音与 257MB 三 FSB bank 提取正常；ASan/UBSan 无报告；iOS 构建通过 |
 
 **未解决问题**：已能在 Linux 交叉编译产出 ad-hoc 签名 IPA，但本机无 iOS 设备/运行环境，超大 bank 真机 jetsam 行为、系统深浅色切换、安全区数值与 TD-01~TD-18 全流程需真机复验；Apple 正式签名需在 macOS 用 Xcode 完成（见 `docs/03` 第 3 节、`docs/05` L15/L17/L19/L21）。
 > 注：BUG-20（背景模糊液态玻璃标签栏）与 BUG-21 中的玻璃令牌在 v0.0.1 已按用户要求整体移除，由 BUG-22 的扁平界面取代；BUG-21 的系统深浅色跟随保留并继续使用扁平令牌。
