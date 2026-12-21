@@ -605,6 +605,7 @@ private slots:
         QVERIFY2(fsb5::validateFile(validPath, &info, &err), qPrintable(err));
         QCOMPARE(info.numSamples, quint32(1));
         QCOMPARE(info.sampleHeaderSize, quint32(8));
+        QCOMPARE(info.decodedBytesEstimate, quint64(2)); // 1 mono PCM16 frame
         QVERIFY(info.dataStart >= 60);
 
         const QString extraPath = tmp.filePath("extra.fsb");

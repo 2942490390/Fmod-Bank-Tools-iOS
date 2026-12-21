@@ -100,6 +100,7 @@ iOS 版保留了原版「提取 .bank」与「重建 .bank」两项核心功能�
 - 不使用原版 `config.ini` 中的自定义目录段，固定使用应用沙盒 `Documents`；仅保留编码选项配置。
 - iOS 重建输出为未压缩 PCM16 FSB5（内置 FSBank 兼容层），体积大于原版 Vorbis 输出。
 - 提取/重建为 CPU 密集任务；任务期间会禁用自动锁屏并启用后台保活（后台任务 + 静音音频会话），切换「文件」App 或锁屏后可继续执行，任务结束后自动停止保活。
+- 对解码后内存超过 384 MiB 的压缩 FSB（如大型 Vorbis bank）自动改用流式解码，内存占用大幅降低，但耗时相应延长（257 MB `Common.streams.bank` 约 2–3 分钟）。
 - 单个 WAV 解码后超过 4 GiB（RIFF 32 位限制）或设备存储空间不足时，对应文件会报错跳过，不会写出损坏文件。
 - 真机行为与性能（真机 Metal 渲染、超大 bank 长时间提取等）仍需在真实设备上进一步验证。
 - 当前 IPA 为 Linux 环境构建的 ad-hoc 签名包：越狱设备 / TrollStore 可直接安装；普通设备需用 AltStore、Sideloadly 等以个人 Apple ID 重签名，或在 macOS 上使用 Xcode 正式签名。

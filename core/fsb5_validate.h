@@ -14,6 +14,7 @@ struct HeaderInfo
     quint32 dataSize = 0;
     quint32 mode = 0;
     quint64 dataStart = 0;
+    quint64 decodedBytesEstimate = 0;
 };
 
 /**

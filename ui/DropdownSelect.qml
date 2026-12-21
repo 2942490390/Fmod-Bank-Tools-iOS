@@ -1,7 +1,7 @@
 import QtQuick
 import QtQuick.Controls
 
-// 下拉选择器：点击展开选项列表。
+// 下拉选择器：点击展开可滚动的选项列表。
 Item {
     id: root
 
@@ -51,10 +51,17 @@ Item {
         anchors.fill: parent
         enabled: root.enabled && root.model && root.model.length > 0
         onClicked: {
-            var topInWindow = root.mapToItem(null, 0, 0).y;
-            var popupHeight = Math.min(280, root.model.length * 44 + 12);
-            var below = topInWindow + root.height + 8 + popupHeight < root.Window.window.height - 12;
-            popup.y = below ? root.height + 6 : -(popupHeight + 6);
+            var rowHeight = 44;
+            var maxHeight = 280;
+            var popupHeight = Math.min(maxHeight, root.model.length * rowHeight + 12);
+            popup.height = popupHeight;
+            var win = root.Window.window;
+            var windowHeight = win ? win.height : Overlay.overlay.height;
+            var sceneY = root.mapToItem(null, 0, 0).y;
+            var below = sceneY + root.height + 6 + popupHeight <= windowHeight - 8;
+            var above = sceneY - popupHeight - 6 >= 8;
+            popup.y = (below || !above) ? root.height + 6 : -(popupHeight + 6);
+            listView.contentY = 0;
             popup.open();
         }
     }
@@ -62,10 +69,11 @@ Item {
     Popup {
         id: popup
         parent: root
+        x: 0
         width: root.width
         padding: 6
         modal: false
-        closePolicy: Popup.CloseOnPressOutsideParent | Popup.CloseOnEscape
+        closePolicy: Popup.CloseOnPressOutside | Popup.CloseOnEscape
 
         background: Rectangle {
             radius: 12
@@ -75,40 +83,46 @@ Item {
             antialiasing: true
         }
 
-        contentItem: Column {
+        contentItem: ListView {
+            id: listView
+            clip: true
+            model: root.model
             spacing: 2
+            boundsBehavior: Flickable.StopAtBounds
+            flickableDirection: Flickable.VerticalFlick
+            ScrollBar.vertical: ScrollBar {
+                policy: ScrollBar.AsNeeded
+            }
 
-            Repeater {
-                model: root.model
-                Rectangle {
-                    width: root.width - 12
-                    height: 42
-                    radius: 8
-                    color: index === root.currentIndex
-                           ? Theme.accentSoft
-                           : (rowMouse.containsMouse ? Theme.rowHover : "transparent")
+            delegate: Rectangle {
+                width: listView.width
+                height: 42
+                radius: 8
+                color: index === root.currentIndex
+                       ? Theme.accentSoft
+                       : (rowMouse.containsMouse ? Theme.rowHover : "transparent")
 
-                    Text {
-                        anchors.left: parent.left
-                        anchors.leftMargin: 12
-                        anchors.right: parent.right
-                        anchors.rightMargin: 12
-                        anchors.verticalCenter: parent.verticalCenter
-                        text: modelData
-                        color: index === root.currentIndex ? Theme.accent : Theme.ink
-                        font.pixelSize: 15
-                        font.weight: index === root.currentIndex ? Font.DemiBold : Font.Normal
-                        elide: Text.ElideRight
-                    }
-                    MouseArea {
-                        id: rowMouse
-                        anchors.fill: parent
-                        hoverEnabled: true
-                        onClicked: {
-                            root.currentIndex = index;
-                            root.activated(index);
-                            popup.close();
-                        }
+                Text {
+                    anchors.left: parent.left
+                    anchors.leftMargin: 12
+                    anchors.right: parent.right
+                    anchors.rightMargin: 12
+                    anchors.verticalCenter: parent.verticalCenter
+                    text: modelData
+                    color: index === root.currentIndex ? Theme.accent : Theme.ink
+                    font.pixelSize: 15
+                    font.weight: index === root.currentIndex ? Font.DemiBold : Font.Normal
+                    elide: Text.ElideRight
+                }
+
+                MouseArea {
+                    id: rowMouse
+                    anchors.fill: parent
+                    hoverEnabled: true
+                    onClicked: {
+                        root.currentIndex = index;
+                        root.activated(index);
+                        popup.close();
                     }
                 }
             }

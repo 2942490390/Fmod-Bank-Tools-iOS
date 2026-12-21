@@ -81,6 +81,11 @@ bool fsb5::validateFile(const QString &path, HeaderInfo *info, QString *error)
     if (static_cast<quint64>(sampleHeaders.size()) != headerBytes)
         return fail(error, QStringLiteral("short read on sample header area"));
     const uchar *sb = reinterpret_cast<const uchar *>(sampleHeaders.constData());
+    const int bytesPerSample = (parsed.mode == 15 || parsed.mode == 11 || parsed.mode == 12
+                                || parsed.mode == 13 || parsed.mode == 14 || parsed.mode == 5
+                                || parsed.mode == 4 || parsed.mode == 3) ? 4 : 2;
+    static const quint32 kChannelMap[4] = {1, 2, 6, 8};
+    quint64 decodedEstimate = 0;
 
     quint64 pos = 0;
     for (quint32 i = 0; i < parsed.numSamples; ++i) {
@@ -96,6 +101,12 @@ bool fsb5::validateFile(const QString &path, HeaderInfo *info, QString *error)
                                    .arg(i).arg(offsetUnits * 32ULL));
         if (sampleFrames == 0)
             return fail(error, QStringLiteral("sample %1 has zero frames").arg(i));
+        const quint32 channelCode = static_cast<quint32>((v >> 5) & 0x3ULL);
+        const quint64 sampleBytes = sampleFrames * kChannelMap[channelCode] * static_cast<quint64>(bytesPerSample);
+        if (decodedEstimate > (1ULL << 60) - sampleBytes)
+            decodedEstimate = (1ULL << 60);
+        else
+            decodedEstimate += sampleBytes;
 
         if (extraFlag) {
             bool hasNext = true;
@@ -120,6 +131,7 @@ bool fsb5::validateFile(const QString &path, HeaderInfo *info, QString *error)
     if (pos > headerBytes)
         return fail(error, QStringLiteral("sample header chain exceeds sampleHeaderSize"));
 
+    parsed.decodedBytesEstimate = decodedEstimate;
     if (info)
         *info = parsed;
     return true;

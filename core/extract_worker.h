@@ -76,6 +76,7 @@ static_assert(sizeof(WAVHeader) == 44, "WAVHeader must be the standard 44-byte P
 // RIFF/WAVE 的块大小字段为 32 位，单条 WAV 的数据部分上限为 0xFFFFFFFF - 36 字节。
 namespace extract_limits {
 constexpr quint64 kMaxWavDataBytes = 0xFFFFFFFFull - 36ull;
+constexpr quint64 kPreloadDecodedBytesLimit = 384ull * 1024ull * 1024ull;
 }
 
 #endif // EXTRACT_WORKER_H

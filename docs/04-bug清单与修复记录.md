@@ -351,6 +351,23 @@
   - ASan + UBSan：对 `Multi100.bank`、`ThreeBank.bank` 提取无越界/UB 报告。
   - iOS clang+lld 交叉编译成功，IPA 重新打包校验通过。
 
+## BUG-33 大 Vorbis FSB 提取内存爆炸导致崩溃/缺 WAV（Common.streams.bank）+ 下拉框无法滚动（v0.0.1）
+- 状态：`[已验证]`（真实 bank + 真实 FMOD 2.01.09 复现与修复回归；真机待 TD 复验）
+- **现象**：`Common.streams.bank`（257,120,064 字节，3 个 FSB）单独提取时 FSB 全部写出，但 WAV 只出一部分后崩溃；多 bank 顺序提取时处理到该 bank 即崩溃，后续 bank 无法处理。重建页 WAV 分组下拉、密码页作用范围下拉选项多时无法滚动显示全部选项。
+- **复现**：真实 FMOD Linux 引擎运行 `ExtractWorker`：旧 `FMOD_OPENONLY` 模式提取完成但峰值 RSS **4,682,848 KB（约 4.6 GB）**；输出 WAV 共 2.6 GB（562+273+1 个 WAV）。采样显示 FSB1（165 MB，mode=15 Vorbis，273 个样本）一打开，RSS 从 98 MB 跳升至 4.68 GB，随后随每个子声音写出缓慢下降。原因是 FMOD 2.01.09 在 `FMOD_OPENONLY` 下把整个 FSB 解码为 **float32 PCM** 常驻内存：样本头 `frames×channels×4` 估算 4,774 MB，与峰值一致；在 iOS jetsam 限制下直接被杀进程。
+- **根因**：
+  1. 提取对任意大小 FSB 统一使用 `FMOD_OPENONLY`，FMOD 会预载整个 FSB 的全部解码样本；Vorbis 解码为 float32，内存约为 WAV 输出（PCM16）的 2 倍（本 bank 约 4.6 GB）。iOS 上必然被系统终止，导致 FSB 已完整而 WAV 不完整、后续 bank 不再处理。
+  2. 下拉组件 `Popup.contentItem` 是无滚动的 `Column`，`Popup` 未限制高度，选项超出屏幕后既不能滚动也无法显示全部项；且弹层使用 `parent: root` + `Window.window.height` 坐标判断。
+- **修复**：
+  1. `core/fsb5_validate.{h,cpp}` 解析样本头时按编码模式累计 `decodedBytesEstimate`（Vorbis/压缩/float 模式 4 字节/样本，FADPCM/PCM16 等 2 字节/样本，声道映射 1/2/6/8）。
+  2. `core/extract_worker.{h,cpp}`：当估算预载内存超过 `extract_limits::kPreloadDecodedBytesLimit`（384 MiB）时，对该 FSB 使用 `FMOD_OPENONLY | FMOD_CREATESTREAM` 流式读取；加密 FSB 无头部估算时按文件大小 >32 MiB 同样流式。小 FSB 仍走原预载路径保持速度。实测 `Common.streams[1].fsb` 走流式、`[0]`/`[2]` 走预载。
+  3. `ui/DropdownSelect.qml`：`Popup` 高度限制为 `min(280, 行数×44+12)`，`contentItem` 改为 `ListView`（`clip`、`boundsBehavior: StopAtBounds`、垂直 `ScrollBar`），支持触摸/鼠标滚轮滚动；根据 `mapToItem(null,0,0)` 与窗口高度自动判断向下或向上弹出；弹层 `parent: root`、`x: 0`、`width: root.width` 保证定位在当前选择框正下方/上方。
+- **回归**：
+  - 真实 FMOD 提取 `Common.streams.bank`：混合模式完成，峰值 RSS **269 MB（旧 4,682 MB）**，耗时约 141 s；输出 `Common.streams[0]` 563 项、`[1]` 274 项、`[2]` 2 项，与旧实现逐文件 `diff -rq` 完全一致（562+273+1 个 WAV + 3 个 txt）。
+  - 多 bank 顺序：`Common.streams.bank` + `Multi100.bank` 同一任务顺序执行完成（exit 0），峰值 RSS **303,864 KB**，两个 bank 的 3 组 + 1 组 WAV 全部输出。
+  - 下拉框：Qt 6.5.3 预览（393×852）填充 25 个 WAV 分组/27 个作用范围，打开后 `ListView` 高度 268、`contentHeight` 1098/1186，`contentY` 可滚动到 830/918；截图 `docs/screenshots/v001_dropdown_{rebuild,scope}_{open,scrolled}.png`。
+  - 主机 `ctest` 32 项通过；iOS 交叉编译与 IPA 打包校验通过（14,093,300 字节）。
+
 ---
 
 ## 修复汇总
@@ -389,6 +406,7 @@
 | BUG-30 | 底部导航栏未贴底、留白 | `ui/Main.qml`、`platform/ios/ios_file_bridge.*`、`app/bank_controller.cpp` | 去除重复安全区计算；原生填充延伸标签栏背景至屏幕底边；多视口截图贴底 |
 | BUG-31 | 应用图标与关于页图标不一致 | `ios/icons/*.png` | 按关于页蓝底五白条重新生成 1024 与 5 个尺寸图标并写入 IPA |
 | BUG-32 | 大型 bank 提取/重建崩溃与缺 WAV 防护 | `core/fsb5_validate.*`、`core/extract_worker.*`、`core/bank_extract.cpp`、`core/rebuild_worker.cpp`、`core/fsbank_shim.cpp`、`core/CMakeLists.txt`、`tests/*` | 32 项单测通过；真实 FMOD 100 子声音与 257MB 三 FSB bank 提取正常；ASan/UBSan 无报告；iOS 构建通过 |
+| BUG-33 | Common.streams 大 Vorbis FSB 预载 4.6GB 致崩溃/缺 WAV；下拉框无法滚动 | `core/fsb5_validate.*`、`core/extract_worker.*`、`ui/DropdownSelect.qml` | Common bank 峰值 269MB 完成且输出逐文件一致；多 bank 顺序完成；两页下拉 25/27 项可滚动；32 项单测通过 |
 
 **未解决问题**：已能在 Linux 交叉编译产出 ad-hoc 签名 IPA，但本机无 iOS 设备/运行环境，超大 bank 真机 jetsam 行为、系统深浅色切换、安全区数值与 TD-01~TD-18 全流程需真机复验；Apple 正式签名需在 macOS 用 Xcode 完成（见 `docs/03` 第 3 节、`docs/05` L15/L17/L19/L21）。
 > 注：BUG-20（背景模糊液态玻璃标签栏）与 BUG-21 中的玻璃令牌在 v0.0.1 已按用户要求整体移除，由 BUG-22 的扁平界面取代；BUG-21 的系统深浅色跟随保留并继续使用扁平令牌。

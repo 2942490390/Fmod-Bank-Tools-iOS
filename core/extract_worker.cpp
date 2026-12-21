@@ -205,8 +205,9 @@ void ExtractWorker::extract_fsb()
 
             emit updateConsole(QStringLiteral("\nExtracting fsb file - %1\n").arg(QFileInfo(fsbPath).fileName()));
 
+            fsb5::HeaderInfo fsbInfo;
+            bool haveFsbInfo = false;
             if (m_validateFsb5 && keyStorage.isEmpty()) {
-                fsb5::HeaderInfo fsbInfo;
                 QString fsbError;
                 if (!fsb5::validateFile(fsbPath, &fsbInfo, &fsbError)) {
                     emit updateConsole(QStringLiteral("Error: %1 failed FSB5 validation: %2; skipped.")
@@ -214,10 +215,24 @@ void ExtractWorker::extract_fsb()
                     hadError = true;
                     continue;
                 }
+                haveFsbInfo = true;
+            }
+
+            // 预载模式会把整个 FSB 的解码 PCM 一次性放入内存；超过阈值时改用流式读取。
+            bool useStream = false;
+            if (haveFsbInfo)
+                useStream = fsbInfo.decodedBytesEstimate > extract_limits::kPreloadDecodedBytesLimit;
+            else if (!keyStorage.isEmpty())
+                useStream = QFileInfo(fsbPath).size() > 32LL * 1024LL * 1024LL;
+            const FMOD_MODE openMode = FMOD_OPENONLY | (useStream ? FMOD_CREATESTREAM : 0);
+            if (useStream) {
+                emit updateConsole(QStringLiteral("%1: decoded PCM exceeds %2 MB, using streaming decode.")
+                                       .arg(QFileInfo(fsbPath).fileName())
+                                       .arg(extract_limits::kPreloadDecodedBytesLimit / (1024ull * 1024ull)));
             }
 
             FMOD_SOUND *sound = nullptr;
-            result = FMOD_System_CreateSound(system, fsbPath.toUtf8().constData(), FMOD_OPENONLY, &exinfo, &sound);
+            result = FMOD_System_CreateSound(system, fsbPath.toUtf8().constData(), openMode, &exinfo, &sound);
             if (result != FMOD_OK) {
                 emit updateConsole(QStringLiteral("%1: %2").arg(QFileInfo(fsbPath).fileName(), fmodErrorText(result)));
                 hadError = true;
